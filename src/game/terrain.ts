@@ -226,7 +226,8 @@ export function createCurvedRibbonGeometry(
       const b = a + 1;
       const c = a + 2;
       const d = a + 3;
-      indices.push(a, c, b, b, d, c);
+      // Both triangles wound counter-clockwise when viewed from +Y so every quad faces upward (+Y normal)
+      indices.push(a, b, c, b, d, c);
     }
   }
 
