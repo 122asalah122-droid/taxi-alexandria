@@ -48,6 +48,7 @@ import {
   disposeObject3D,
   PlayerVehicleRig,
 } from '../game/models3d';
+import { getPerformanceProfile } from '../game/perfProfile';
 import { soundFX } from '../game/sound';
 import {
   createCornichePromenadeTexture,
@@ -56,11 +57,13 @@ import {
   createShoreFoamTexture,
   createSkyDomeMaterial,
   createYellowBlackCurbTexture,
+  setTextureResolutionScale,
 } from '../game/textures3d';
 import { createRealisticTreeBundle } from '../game/trees3d';
 import { SeaSoundButton } from './SeaSoundButton';
 import {
   AtmosphereMode,
+  GraphicsMode,
   MotoChassisType,
   MotoTuningConfig,
   PlayerProgress,
@@ -73,6 +76,7 @@ type GarageTab = 'models' | 'lights' | 'paint' | 'exhaust' | 'bling' | 'sound';
 interface MotoGarageScreenProps {
   progress: PlayerProgress;
   atmosphere: AtmosphereMode;
+  graphicsMode?: GraphicsMode;
   onChangeAtmosphere: (mode: AtmosphereMode) => void;
   onSaveTuning: (nextTuning: MotoTuningConfig, newlyPurchasedKeys?: string[], totalCost?: number) => void;
   onSelectMoto: (motoId: RaceBikeId) => void;
@@ -94,6 +98,7 @@ const GARAGE_TABS: { id: GarageTab; label: string; Icon: React.FC<{ className?: 
 export const MotoGarageScreen: React.FC<MotoGarageScreenProps> = ({
   progress,
   atmosphere,
+  graphicsMode = 'auto',
   onChangeAtmosphere,
   onSaveTuning,
   onSelectMoto,
@@ -291,36 +296,22 @@ export const MotoGarageScreen: React.FC<MotoGarageScreenProps> = ({
     const container = mountRef.current;
     if (!container) return;
 
-    const isSoftwareGl = (() => {
-      try {
-        const probe = document.createElement('canvas').getContext('webgl2');
-        if (!probe) return true;
-        const ext = probe.getExtension('WEBGL_debug_renderer_info');
-        const param = ext ? ext.UNMASKED_RENDERER_WEBGL : probe.RENDERER;
-        const gpu = String(probe.getParameter(param));
-        probe.getExtension('WEBGL_lose_context')?.loseContext();
-        return /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(gpu);
-      } catch {
-        return true;
-      }
-    })();
-
-    const isMobileDevice =
-      Boolean(window.matchMedia?.('(pointer: coarse)').matches) ||
-      /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent);
+    const perf = getPerformanceProfile(graphicsMode);
+    setTextureResolutionScale(perf.textureScale);
+    const isSoftwareGl = perf.isSoftwareGl;
 
     const renderer = new THREE.WebGLRenderer({
-      antialias: !isSoftwareGl && !isMobileDevice,
-      powerPreference: 'high-performance',
+      antialias: perf.antialias,
+      stencil: false,
+      precision: perf.tier !== 'high' ? 'mediump' : 'highp',
+      powerPreference: perf.tier === 'ultra_low' ? 'default' : 'high-performance',
     });
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.18;
-    renderer.shadowMap.enabled = !isSoftwareGl && !isMobileDevice;
+    renderer.shadowMap.enabled = perf.shadows;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-    renderer.setPixelRatio(
-      isSoftwareGl || isMobileDevice ? 1 : Math.min(window.devicePixelRatio || 1, 1.5),
-    );
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, perf.pixelRatioCap));
 
     const w = Math.max(300, container.clientWidth || window.innerWidth);
     const h = Math.max(240, container.clientHeight || window.innerHeight);
@@ -338,20 +329,26 @@ export const MotoGarageScreen: React.FC<MotoGarageScreenProps> = ({
     renderer.domElement.addEventListener('webglcontextlost', onLost);
     renderer.domElement.addEventListener('webglcontextrestored', onRestored);
 
-    const maxAniso = Math.min(renderer.capabilities.getMaxAnisotropy(), 6);
+    const maxAniso = Math.min(renderer.capabilities.getMaxAnisotropy(), perf.maxAnisotropy);
     const scene = new THREE.Scene();
 
-    // Realistic PBR reflections for Metallic / Glossy / Chrome finishes
-    const pmrem = new THREE.PMREMGenerator(renderer);
-    const envRT = pmrem.fromScene(new RoomEnvironment(), 0.04);
-    scene.environment = envRT.texture;
-    pmrem.dispose();
+    // Realistic PBR reflections only on high-tier GPUs (saves ~12-20MB VRAM + shader compile on old phones)
+    let envRT: THREE.WebGLRenderTarget | null = null;
+    if (perf.usePbrEnvMap) {
+      const pmrem = new THREE.PMREMGenerator(renderer);
+      envRT = pmrem.fromScene(new RoomEnvironment(), 0.04);
+      scene.environment = envRT.texture;
+      pmrem.dispose();
+    }
 
-    const camera = new THREE.PerspectiveCamera(42, w / h, 0.15, 420);
+    const camera = new THREE.PerspectiveCamera(42, w / h, 0.15, Math.min(perf.cameraFar, 380));
 
     // Sky Dome (swapped dynamically between Day / Sunset / Night)
     let skyMat = createSkyDomeMaterial(timeModeRef.current);
-    const sky = new THREE.Mesh(new THREE.SphereGeometry(340, 22, 16), skyMat);
+    const sky = new THREE.Mesh(
+      new THREE.SphereGeometry(perf.tier === 'ultra_low' ? 160 : 320, 16, 12),
+      skyMat,
+    );
     scene.add(sky);
 
     // Scene Lights (natural neutral illumination — zero blue sky tint on sidewalk or asphalt)
@@ -360,9 +357,9 @@ export const MotoGarageScreen: React.FC<MotoGarageScreenProps> = ({
 
     const keyLight = new THREE.DirectionalLight(0xfff6e5, 2.2);
     keyLight.position.set(6, 11, 8);
-    if (!isSoftwareGl) {
+    if (perf.shadows) {
       keyLight.castShadow = true;
-      keyLight.shadow.mapSize.set(1024, 1024);
+      keyLight.shadow.mapSize.set(perf.shadowMapSize, perf.shadowMapSize);
       keyLight.shadow.camera.near = 1;
       keyLight.shadow.camera.far = 36;
       keyLight.shadow.camera.left = -6;
@@ -444,44 +441,55 @@ export const MotoGarageScreen: React.FC<MotoGarageScreenProps> = ({
     const seaTex = createSeaTexture(maxAniso);
     seaTex.repeat.set(9, 14);
     const garageSeaTime = { value: 0 };
-    const seaMat = new THREE.MeshStandardMaterial({
-      map: seaTex,
-      color: 0x1565d8,
-      roughness: 0.14,
-      metalness: 0.26,
-    });
-    seaMat.onBeforeCompile = (shader) => {
-      shader.uniforms.uTime = garageSeaTime;
-      shader.vertexShader =
-        `
+    let seaMat: THREE.MeshStandardMaterial | THREE.MeshBasicMaterial;
+    if (perf.useSeaWaveShader) {
+      const stdSeaMat = new THREE.MeshStandardMaterial({
+        map: seaTex,
+        color: 0x1565d8,
+        roughness: 0.14,
+        metalness: 0.26,
+      });
+      stdSeaMat.onBeforeCompile = (shader) => {
+        shader.uniforms.uTime = garageSeaTime;
+        shader.vertexShader =
+          `
         uniform float uTime;
         varying vec3 vWorldPos;
         ` +
-        shader.vertexShader.replace(
-          '#include <begin_vertex>',
-          `
+          shader.vertexShader.replace(
+            '#include <begin_vertex>',
+            `
           #include <begin_vertex>
           vec4 wp = modelMatrix * vec4(transformed, 1.0);
           transformed.z += sin(wp.x * 0.28 - uTime * 2.1 + sin(wp.z * 0.11) * 1.1) * 0.22 + cos(wp.z * 0.16 + uTime * 1.4) * 0.08;
           vWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;
           `,
-        );
-      shader.fragmentShader =
-        `
+          );
+        shader.fragmentShader =
+          `
         uniform float uTime;
         varying vec3 vWorldPos;
         ` +
-        shader.fragmentShader.replace(
-          '#include <emissivemap_fragment>',
-          `
+          shader.fragmentShader.replace(
+            '#include <emissivemap_fragment>',
+            `
           #include <emissivemap_fragment>
           float wA = sin(vWorldPos.x * 0.38 - uTime * 2.25 + sin(vWorldPos.z * 0.1 + uTime * 0.5) * 1.3) * 0.5 + 0.5;
           float crest = smoothstep(0.55, 0.94, pow(wA, 3.6));
           totalEmissiveRadiance += vec3(0.08, 0.28, 0.72) * wA * 0.34 + vec3(0.88, 0.95, 1.0) * crest * 0.55;
           `,
-        );
-    };
-    const sea = new THREE.Mesh(new THREE.PlaneGeometry(200, 240, 48, 64), seaMat);
+          );
+      };
+      seaMat = stdSeaMat;
+    } else {
+      seaMat = new THREE.MeshBasicMaterial({
+        map: seaTex,
+        color: 0x1e78eb,
+      });
+    }
+    const seaSegsX = perf.useSeaWaveShader ? 48 : 10;
+    const seaSegsY = perf.useSeaWaveShader ? 64 : 14;
+    const sea = new THREE.Mesh(new THREE.PlaneGeometry(200, 240, seaSegsX, seaSegsY), seaMat);
     sea.rotation.x = -Math.PI / 2;
     sea.position.set(-104, -1.15, 0);
     envGroup.add(sea);
@@ -558,12 +566,15 @@ export const MotoGarageScreen: React.FC<MotoGarageScreenProps> = ({
         emissiveIntensity: 2.2,
       });
       lampBulbMats.push(bulbMat);
-      const bulb = new THREE.Mesh(new THREE.SphereGeometry(0.18, 10, 8), bulbMat);
+      const bulb = new THREE.Mesh(new THREE.SphereGeometry(0.18, 8, 6), bulbMat);
       bulb.position.set(-2.1, 4.98, lz);
-      const pLight = new THREE.PointLight(0xffb86c, 4.5, 18, 1.5);
-      pLight.position.set(-2.1, 4.7, lz);
-      lampLights.push(pLight);
-      envGroup.add(pole, arm, bulb, pLight);
+      envGroup.add(pole, arm, bulb);
+      if (perf.useNightPointLight) {
+        const pLight = new THREE.PointLight(0xffb86c, 4.5, 18, 1.5);
+        pLight.position.set(-2.1, 4.7, lz);
+        lampLights.push(pLight);
+        envGroup.add(pLight);
+      }
     }
 
     const treeBundle = createRealisticTreeBundle(maxAniso);
@@ -642,16 +653,17 @@ export const MotoGarageScreen: React.FC<MotoGarageScreenProps> = ({
       skyMat.dispose();
       skyMat = nextSkyMat;
 
+      const noEnvBoost = perf.usePbrEnvMap ? 1 : 1.28;
       if (mode === 'night') {
         scene.fog = new THREE.FogExp2(0x09101f, 0.0078);
         hemiLight.color.setHex(0x4a5f82);
         hemiLight.groundColor.setHex(0x1b1d24);
-        hemiLight.intensity = 0.62;
+        hemiLight.intensity = 0.62 * noEnvBoost + (perf.useNightPointLight ? 0 : 0.28);
         keyLight.color.setHex(0xdbeafe);
-        keyLight.intensity = 1.15;
+        keyLight.intensity = 1.15 * (perf.useNightPointLight ? 1 : 1.25);
         keyLight.position.set(5, 11, 7);
         rimLight.color.setHex(0x93c5fd);
-        rimLight.intensity = 0.65;
+        rimLight.intensity = 0.65 * noEnvBoost;
         seaMat.color.setHex(0x0b357a);
         renderer.toneMappingExposure = 1.12;
         lampLights.forEach((l) => (l.intensity = 7.5));
@@ -660,12 +672,12 @@ export const MotoGarageScreen: React.FC<MotoGarageScreenProps> = ({
         scene.fog = new THREE.FogExp2(0xd98055, 0.0062);
         hemiLight.color.setHex(0xfbd3a8);
         hemiLight.groundColor.setHex(0x7c4b34);
-        hemiLight.intensity = 0.92;
+        hemiLight.intensity = 0.92 * noEnvBoost;
         keyLight.color.setHex(0xff9e4d);
         keyLight.intensity = 2.55;
         keyLight.position.set(-10, 6.2, -5);
         rimLight.color.setHex(0xfb923c);
-        rimLight.intensity = 0.85;
+        rimLight.intensity = 0.85 * noEnvBoost;
         seaMat.color.setHex(0x144ea8);
         renderer.toneMappingExposure = 1.12;
         lampLights.forEach((l) => (l.intensity = 3.4));
@@ -674,12 +686,12 @@ export const MotoGarageScreen: React.FC<MotoGarageScreenProps> = ({
         scene.fog = new THREE.FogExp2(0xcfe8fb, 0.0034);
         hemiLight.color.setHex(0xffffff);
         hemiLight.groundColor.setHex(0x78736b);
-        hemiLight.intensity = 1.12;
+        hemiLight.intensity = 1.12 * noEnvBoost;
         keyLight.color.setHex(0xfffdf5);
         keyLight.intensity = 2.65;
         keyLight.position.set(8, 15, 9);
         rimLight.color.setHex(0xfff9eb);
-        rimLight.intensity = 0.55;
+        rimLight.intensity = 0.55 * noEnvBoost;
         seaMat.color.setHex(0x1565d8);
         renderer.toneMappingExposure = 1.08;
         lampLights.forEach((l) => (l.intensity = 0.0));
@@ -763,16 +775,17 @@ export const MotoGarageScreen: React.FC<MotoGarageScreenProps> = ({
     };
     window.addEventListener('resize', onResize);
 
-    // Render loop with software-GL pacing guard
+    // Render loop with software-GL pacing guard + background tab pause
     let alive = true;
     let rafId = 0;
     let timerId: number | null = null;
     let lastTs = performance.now();
     let elapsed = 0;
+    let pageHidden = document.hidden;
     const lookTarget = new THREE.Vector3(0, 0.72, 0.02);
 
     const scheduleNext = (fn: () => void) => {
-      if (!alive) return;
+      if (!alive || pageHidden) return;
       if (isSoftwareGl) {
         timerId = window.setTimeout(fn, 140);
       } else {
@@ -781,7 +794,7 @@ export const MotoGarageScreen: React.FC<MotoGarageScreenProps> = ({
     };
 
     const tick = () => {
-      if (!alive) return;
+      if (!alive || pageHidden) return;
       const now = performance.now();
       const dt = Math.min((now - lastTs) / 1000, 0.05);
       lastTs = now;
@@ -850,12 +863,28 @@ export const MotoGarageScreen: React.FC<MotoGarageScreenProps> = ({
       scheduleNext(tick);
     };
 
+    const onVisibilityChange = () => {
+      pageHidden = document.hidden;
+      if (pageHidden) {
+        window.cancelAnimationFrame(rafId);
+        if (timerId !== null) {
+          window.clearTimeout(timerId);
+          timerId = null;
+        }
+      } else if (alive) {
+        lastTs = performance.now();
+        scheduleNext(tick);
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+
     scheduleNext(tick);
 
     return () => {
       alive = false;
       window.cancelAnimationFrame(rafId);
       if (timerId !== null) window.clearTimeout(timerId);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
       window.removeEventListener('resize', onResize);
       dom.removeEventListener('pointerdown', onPointerDown);
       dom.removeEventListener('pointermove', onPointerMove);
@@ -869,15 +898,17 @@ export const MotoGarageScreen: React.FC<MotoGarageScreenProps> = ({
       rigRef.current = null;
       soundFX.stopSeaAmbience();
       disposeObject3D(scene);
+      treeBundle.dispose();
       seaTex.dispose();
       shoreFoamTex.dispose();
-      envRT.dispose();
+      envRT?.dispose();
       renderer.dispose();
+      setTextureResolutionScale(1);
       if (dom.parentNode === container) {
         container.removeChild(dom);
       }
     };
-  }, []);
+  }, [graphicsMode]);
 
   const isPartOwned = (key: string, price: number) => price === 0 || ownedSet.has(key);
 

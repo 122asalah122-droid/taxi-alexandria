@@ -2793,6 +2793,21 @@ export function createEntityModelFactory(maxAnisotropy = 4) {
   const headLampMat = trackMat(new THREE.MeshStandardMaterial({ color: 0xfef9c3, emissive: 0xfef08a, emissiveIntensity: 1.8 }));
   const goldMat = trackMat(new THREE.MeshStandardMaterial({ color: 0xf59e0b, roughness: 0.28, metalness: 0.75 }));
   const woodMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x78350f, roughness: 0.8 }));
+  const motoVisorGeo = trackGeo(new THREE.BoxGeometry(0.22, 0.09, 0.12));
+  const policeBeaconRedMat = trackMat(
+    new THREE.MeshStandardMaterial({
+      color: 0xef4444,
+      emissive: 0xef4444,
+      emissiveIntensity: 2.2,
+    }),
+  );
+  const policeBeaconBlueMat = trackMat(
+    new THREE.MeshStandardMaterial({
+      color: 0x3b82f6,
+      emissive: 0x3b82f6,
+      emissiveIntensity: 0.3,
+    }),
+  );
 
   // Cone shared resources
   const coneBaseGeo = trackGeo(new THREE.BoxGeometry(0.7, 0.08, 0.7));
@@ -3400,7 +3415,7 @@ export function createEntityModelFactory(maxAnisotropy = 4) {
       const riderHelmet = new THREE.Mesh(riderHelmetGeo, helmetMat);
       riderHelmet.name = 'motoHelmet';
       riderHelmet.position.set(0, 1.48, -0.02);
-      const visor = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.09, 0.12), visorMat);
+      const visor = new THREE.Mesh(motoVisorGeo, visorMat);
       visor.name = 'motoVisor';
       visor.position.set(0, 1.48, -0.11);
 
@@ -3914,8 +3929,6 @@ export function createEntityModelFactory(maxAnisotropy = 4) {
       group.add(hoodStripe, sign, signCap, fPlate, rPlate);
     }
 
-    let policeRedMat: THREE.MeshStandardMaterial | null = null;
-    let policeBlueMat: THREE.MeshStandardMaterial | null = null;
     if (isPolice) {
       const stripe = new THREE.Mesh(polSideStripeGeo, navyMat);
       stripe.position.y = 0.64;
@@ -3925,19 +3938,9 @@ export function createEntityModelFactory(maxAnisotropy = 4) {
       barBase.position.set(0, 1.44, 0.1);
       group.add(barBase);
 
-      policeRedMat = new THREE.MeshStandardMaterial({
-        color: 0xef4444,
-        emissive: 0xef4444,
-        emissiveIntensity: 2.2,
-      });
-      policeBlueMat = new THREE.MeshStandardMaterial({
-        color: 0x3b82f6,
-        emissive: 0x3b82f6,
-        emissiveIntensity: 0.3,
-      });
-      const rBulb = new THREE.Mesh(polBeaconGeo, policeRedMat);
+      const rBulb = new THREE.Mesh(polBeaconGeo, policeBeaconRedMat);
       rBulb.position.set(-0.27, 1.5, 0.1);
-      const bBulb = new THREE.Mesh(polBeaconGeo, policeBlueMat);
+      const bBulb = new THREE.Mesh(polBeaconGeo, policeBeaconBlueMat);
       bBulb.position.set(0.27, 1.5, 0.1);
       group.add(rBulb, bBulb);
     }
@@ -3982,13 +3985,13 @@ export function createEntityModelFactory(maxAnisotropy = 4) {
       carWheels.push(wheelGroup);
     }
 
-    if (isPolice && policeRedMat && policeBlueMat) {
+    if (isPolice) {
       return {
         group,
         animate: (t, speedMps) => {
           const flash = Math.floor(t * 7.5) % 2 === 0;
-          policeRedMat!.emissiveIntensity = flash ? 3.2 : 0.25;
-          policeBlueMat!.emissiveIntensity = flash ? 0.25 : 3.2;
+          policeBeaconRedMat.emissiveIntensity = flash ? 3.2 : 0.25;
+          policeBeaconBlueMat.emissiveIntensity = flash ? 0.25 : 3.2;
           const spin = speedMps * 0.055;
           for (const wg of carWheels) wg.rotation.x -= spin;
         },

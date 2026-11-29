@@ -1,7 +1,7 @@
 import React from 'react';
-import { ArrowRight, Compass, Hand, Moon, Play, Smartphone, Sun, Sunset, X } from 'lucide-react';
+import { ArrowRight, Compass, Cpu, Hand, Moon, Play, Smartphone, Sun, Sunset, X } from 'lucide-react';
 import { TIME_OF_DAY_OPTIONS } from '../game/data';
-import { AtmosphereMode, ControlSettings, GasMethod, SteeringMethod } from '../game/types';
+import { AtmosphereMode, ControlSettings, GasMethod, GraphicsMode, SteeringMethod } from '../game/types';
 import { SeaSoundButton } from './SeaSoundButton';
 
 interface ControlSettingsModalProps {
@@ -54,6 +54,14 @@ export const ControlSettingsModal: React.FC<ControlSettingsModalProps> = ({
     { id: 'manual', label: 'يدوي', sub: 'زر بنزين + فرامل' },
     { id: 'auto', label: 'أوتوماتيك', sub: 'تسارع تلقائي + فرامل' },
   ];
+
+  const graphicsOptions: { id: GraphicsMode; label: string; sub: string }[] = [
+    { id: 'auto', label: 'تلقائي', sub: 'يناسب جهازك' },
+    { id: 'ultra_low', label: 'خفيف جداً', sub: 'موبيلات قديمة 2GB' },
+    { id: 'balanced', label: 'متوسط', sub: 'سلس ومتوازن' },
+    { id: 'high', label: 'عالي', sub: 'أجهزة قوية' },
+  ];
+  const currentGraphicsMode: GraphicsMode = controls.graphicsMode ?? 'auto';
 
   return (
     <div
@@ -195,6 +203,38 @@ export const ControlSettingsModal: React.FC<ControlSettingsModalProps> = ({
                   <span className="text-xs font-extrabold">{tod.label}</span>
                   <span className={`text-[10px] font-bold ${active ? 'text-slate-950' : 'text-yellow-400'}`}>
                     {tod.badge}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* Performance / Graphics Mode */}
+        <div className="space-y-2">
+          <div className="flex items-center justify-between text-xs font-bold">
+            <span className="text-slate-300 flex items-center gap-1.5">
+              <Cpu className="w-3.5 h-3.5 text-emerald-400" />
+              <span>وضع الأداء والجرافيك (ضد التهنيج)</span>
+            </span>
+          </div>
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+            {graphicsOptions.map((opt) => {
+              const active = currentGraphicsMode === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => onChangeControls({ ...controls, graphicsMode: opt.id })}
+                  className={`p-2 rounded-xl border text-center transition-colors flex flex-col items-center gap-0.5 ${
+                    active
+                      ? 'bg-emerald-400 text-slate-950 border-emerald-200'
+                      : 'bg-[#131E2E] text-slate-200 border-white/10 hover:border-white/25'
+                  }`}
+                >
+                  <span className="text-xs font-extrabold leading-tight">{opt.label}</span>
+                  <span className={`text-[10px] leading-tight ${active ? 'text-slate-900 font-bold' : 'text-slate-400'}`}>
+                    {opt.sub}
                   </span>
                 </button>
               );

@@ -18,11 +18,13 @@ import {
 } from 'lucide-react';
 import { formatRaceTime, getMotoById, RACE_BIKES, RACE_TRACKS } from '../game/data';
 import { buildPlayerVehicle3D, disposeObject3D } from '../game/models3d';
-import { createSeaTexture, createSkyDomeMaterial } from '../game/textures3d';
+import { getPerformanceProfile } from '../game/perfProfile';
+import { createSeaTexture, createSkyDomeMaterial, setTextureResolutionScale } from '../game/textures3d';
 import { createRealisticTreeBundle } from '../game/trees3d';
 import { SeaSoundButton } from './SeaSoundButton';
 import {
   AtmosphereMode,
+  GraphicsMode,
   GraphicsQuality,
   PlayerProgress,
   RaceBikeDef,
@@ -37,6 +39,7 @@ interface RaceSetupScreenProps {
   progress: PlayerProgress;
   riderStyle: RiderStyle;
   atmosphere: AtmosphereMode;
+  graphicsMode?: GraphicsMode;
   onChangeAtmosphere: (mode: AtmosphereMode) => void;
   onChangeConfig: (next: RaceConfig) => void;
   onSelectMoto: (motoId: RaceBikeId) => void;
@@ -58,10 +61,11 @@ const QUALITY_OPTIONS: { id: GraphicsQuality; label: string }[] = [
   { id: 'high', label: 'عالي' },
 ];
 
-const CornicheBackdrop3D: React.FC<{ quality: GraphicsQuality; atmosphere: AtmosphereMode }> = ({
-  quality,
-  atmosphere,
-}) => {
+const CornicheBackdrop3D: React.FC<{
+  quality: GraphicsQuality;
+  atmosphere: AtmosphereMode;
+  graphicsMode?: GraphicsMode;
+}> = ({ quality, atmosphere, graphicsMode = 'auto' }) => {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const [lost, setLost] = useState(false);
 
@@ -69,34 +73,26 @@ const CornicheBackdrop3D: React.FC<{ quality: GraphicsQuality; atmosphere: Atmos
     const container = mountRef.current;
     if (!container) return;
 
-    const isSoftwareGl = (() => {
-      try {
-        const probe = document.createElement('canvas').getContext('webgl2');
-        if (!probe) return true;
-        const ext = probe.getExtension('WEBGL_debug_renderer_info');
-        const param = ext ? ext.UNMASKED_RENDERER_WEBGL : probe.RENDERER;
-        const gpu = String(probe.getParameter(param));
-        probe.getExtension('WEBGL_lose_context')?.loseContext();
-        return /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(gpu);
-      } catch {
-        return true;
-      }
-    })();
+    const perf = getPerformanceProfile(graphicsMode, quality);
+    // Avoid spawning a second simultaneous WebGL context on low-RAM / mobile phones
+    // (VehiclePreview3D already uses WebGL; the crisp CSS gradient backdrop is instant & zero-VRAM).
+    if (perf.tier !== 'high' || perf.isMobileDevice) {
+      return;
+    }
 
-    const isMobileDevice =
-      Boolean(window.matchMedia?.('(pointer: coarse)').matches) ||
-      /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent);
+    setTextureResolutionScale(perf.textureScale);
+    const isSoftwareGl = perf.isSoftwareGl;
 
     const renderer = new THREE.WebGLRenderer({
-      antialias: !isSoftwareGl && !isMobileDevice && quality !== 'low',
-      powerPreference: 'high-performance',
+      antialias: perf.antialias,
+      stencil: false,
+      precision: 'mediump',
+      powerPreference: 'default',
     });
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.08;
-    renderer.setPixelRatio(
-      isSoftwareGl || isMobileDevice || quality === 'low' ? 1 : Math.min(window.devicePixelRatio || 1, 1.3),
-    );
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, perf.pixelRatioCap));
 
     const w = Math.max(300, container.clientWidth || window.innerWidth);
     const h = Math.max(200, container.clientHeight || window.innerHeight);
@@ -236,11 +232,12 @@ const CornicheBackdrop3D: React.FC<{ quality: GraphicsQuality; atmosphere: Atmos
       treeBundle.dispose();
       seaTex.dispose();
       renderer.dispose();
+      setTextureResolutionScale(1);
       if (container.contains(renderer.domElement)) {
         container.removeChild(renderer.domElement);
       }
     };
-  }, [quality, atmosphere]);
+  }, [quality, atmosphere, graphicsMode]);
 
   const fallbackGradient =
     atmosphere === 'night'
@@ -280,7 +277,8 @@ const VehiclePreview3D: React.FC<{
   riderStyle: RiderStyle;
   quality: GraphicsQuality;
   atmosphere: AtmosphereMode;
-}> = ({ bike, riderStyle, quality, atmosphere }) => {
+  graphicsMode?: GraphicsMode;
+}> = ({ bike, riderStyle, quality, atmosphere, graphicsMode = 'auto' }) => {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const dragYawRef = useRef(0.58);
   const draggingRef = useRef(false);
@@ -292,31 +290,21 @@ const VehiclePreview3D: React.FC<{
     if (!container) return;
     setContextLost(false);
 
-    const isSoftwareGl = (() => {
-      try {
-        const probe = document.createElement('canvas').getContext('webgl2');
-        if (!probe) return true;
-        const ext = probe.getExtension('WEBGL_debug_renderer_info');
-        const param = ext ? ext.UNMASKED_RENDERER_WEBGL : probe.RENDERER;
-        const gpu = String(probe.getParameter(param));
-        probe.getExtension('WEBGL_lose_context')?.loseContext();
-        return /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(gpu);
-      } catch {
-        return true;
-      }
-    })();
+    const perf = getPerformanceProfile(graphicsMode, quality);
+    setTextureResolutionScale(perf.textureScale);
+    const isSoftwareGl = perf.isSoftwareGl;
 
     const renderer = new THREE.WebGLRenderer({
-      antialias: !isSoftwareGl && quality !== 'low',
+      antialias: perf.antialias,
       alpha: true,
-      powerPreference: 'high-performance',
+      stencil: false,
+      precision: perf.tier !== 'high' ? 'mediump' : 'highp',
+      powerPreference: perf.tier === 'ultra_low' ? 'default' : 'high-performance',
     });
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.22;
-    renderer.setPixelRatio(
-      isSoftwareGl || quality === 'low' ? 1 : Math.min(window.devicePixelRatio || 1, 1.5),
-    );
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, perf.pixelRatioCap));
 
     const w = Math.max(220, container.clientWidth || 320);
     const h = Math.max(160, container.clientHeight || 200);
@@ -379,7 +367,7 @@ const VehiclePreview3D: React.FC<{
     const turntable = new THREE.Group();
     scene.add(turntable);
 
-    const maxAniso = Math.min(4, renderer.capabilities.getMaxAnisotropy());
+    const maxAniso = Math.min(perf.maxAnisotropy, renderer.capabilities.getMaxAnisotropy());
     const rig = buildPlayerVehicle3D(bike.vehicleKind, 1, true, maxAniso, riderStyle, {
       paintHex: bike.paintHex,
       accentHex: bike.accentHex,
@@ -404,9 +392,10 @@ const VehiclePreview3D: React.FC<{
     const clock = new THREE.Clock();
     let frameId = 0;
     let disposed = false;
+    let pageHidden = document.hidden;
 
     const animate = () => {
-      if (disposed) return;
+      if (disposed || pageHidden) return;
       const dt = Math.min(0.05, clock.getDelta());
       const t = clock.elapsedTime;
       if (!draggingRef.current) {
@@ -432,27 +421,43 @@ const VehiclePreview3D: React.FC<{
       }
     };
 
-    if (isSoftwareGl) {
-      renderer.render(scene, camera);
-      frameId = window.setTimeout(animate, 110);
-    } else {
-      frameId = requestAnimationFrame(animate);
+    const onVisChange = () => {
+      pageHidden = document.hidden;
+      if (pageHidden) {
+        cancelAnimationFrame(frameId);
+        clearTimeout(frameId);
+      } else if (!disposed) {
+        clock.getDelta();
+        frameId = isSoftwareGl ? window.setTimeout(animate, 110) : requestAnimationFrame(animate);
+      }
+    };
+    document.addEventListener('visibilitychange', onVisChange);
+
+    if (!pageHidden) {
+      if (isSoftwareGl) {
+        renderer.render(scene, camera);
+        frameId = window.setTimeout(animate, 110);
+      } else {
+        frameId = requestAnimationFrame(animate);
+      }
     }
 
     return () => {
       disposed = true;
       cancelAnimationFrame(frameId);
       clearTimeout(frameId);
+      document.removeEventListener('visibilitychange', onVisChange);
       resizeObs?.disconnect();
       renderer.domElement.removeEventListener('webglcontextlost', onLost);
       renderer.domElement.removeEventListener('webglcontextrestored', onRestored);
       disposeObject3D(scene);
       renderer.dispose();
+      setTextureResolutionScale(1);
       if (container.contains(renderer.domElement)) {
         container.removeChild(renderer.domElement);
       }
     };
-  }, [bike.id, bike.vehicleKind, bike.paintHex, bike.accentHex, bike.isVespa, riderStyle, quality, atmosphere]);
+  }, [bike.id, bike.vehicleKind, bike.paintHex, bike.accentHex, bike.isVespa, riderStyle, quality, atmosphere, graphicsMode]);
 
   return (
     <div
@@ -497,6 +502,7 @@ export const RaceSetupScreen: React.FC<RaceSetupScreenProps> = ({
   progress,
   riderStyle,
   atmosphere,
+  graphicsMode = 'auto',
   onChangeAtmosphere,
   onChangeConfig,
   onSelectMoto,
@@ -518,7 +524,7 @@ export const RaceSetupScreen: React.FC<RaceSetupScreenProps> = ({
   return (
     <div className="relative min-h-dvh w-full flex flex-col text-slate-100 overflow-x-hidden">
       {/* Live 3D Alexandria Corniche Background (Day / Sunset / Night) */}
-      <CornicheBackdrop3D quality={config.graphicsQuality} atmosphere={atmosphere} />
+      <CornicheBackdrop3D quality={config.graphicsQuality} atmosphere={atmosphere} graphicsMode={graphicsMode} />
 
       {/* Top Navigation & Mode Switcher */}
       <header className="relative z-10 shrink-0 w-full max-w-6xl mx-auto px-3 sm:px-6 pt-3 pb-2 flex flex-wrap items-center justify-between gap-2.5">
@@ -527,7 +533,7 @@ export const RaceSetupScreen: React.FC<RaceSetupScreenProps> = ({
             type="button"
             onClick={onBackToMenu}
             aria-label="رجوع للرئيسية"
-            className="min-h-[44px] px-3.5 py-2 rounded-xl bg-slate-950/85 hover:bg-slate-900 border border-amber-400/40 text-white text-xs sm:text-sm font-extrabold flex items-center gap-1.5 backdrop-blur-md transition-colors whitespace-nowrap shrink-0"
+            className="min-h-[44px] px-3.5 py-2 rounded-xl bg-slate-950/95 hover:bg-slate-900 border border-amber-400/40 text-white text-xs sm:text-sm font-extrabold flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
           >
             <ArrowRight className="w-4 h-4 text-amber-400" />
             <span>رجوع</span>
@@ -544,7 +550,7 @@ export const RaceSetupScreen: React.FC<RaceSetupScreenProps> = ({
 
         {/* 1. Mode Switcher (Race vs Practice) */}
         <div className="flex items-center gap-2 order-3 sm:order-2 w-full sm:w-auto justify-center">
-          <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-slate-950/80 border border-white/15 backdrop-blur-md w-full sm:w-auto">
+          <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-slate-950/92 border border-white/15 w-full sm:w-auto">
             <button
               type="button"
               onClick={() => onChangeConfig({ ...config, subMode: 'race' })}
@@ -574,7 +580,7 @@ export const RaceSetupScreen: React.FC<RaceSetupScreenProps> = ({
 
         <div className="order-2 sm:order-3 flex items-center gap-2 flex-wrap justify-end">
           {/* Day / Sunset / Night 3-Way Switcher */}
-          <div className="flex rounded-xl bg-slate-950/85 border border-white/15 p-1 gap-0.5 backdrop-blur-md shrink-0">
+          <div className="flex rounded-xl bg-slate-950/95 border border-white/15 p-1 gap-0.5 shrink-0">
             <button
               type="button"
               onClick={() => onChangeAtmosphere('day')}
@@ -621,7 +627,7 @@ export const RaceSetupScreen: React.FC<RaceSetupScreenProps> = ({
             type="button"
             onClick={onOpenControls}
             aria-label="إعدادات التحكم"
-            className="min-h-[44px] px-3.5 py-2 rounded-xl bg-slate-950/75 hover:bg-slate-900 border border-white/15 text-slate-100 text-xs sm:text-sm font-bold flex items-center gap-1.5 backdrop-blur-md transition-colors whitespace-nowrap shrink-0"
+            className="min-h-[44px] px-3.5 py-2 rounded-xl bg-slate-950/92 hover:bg-slate-900 border border-white/15 text-slate-100 text-xs sm:text-sm font-bold flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
           >
             <SlidersHorizontal className="w-4 h-4 text-amber-300" />
             <span className="hidden xs:inline">التحكم</span>
@@ -652,10 +658,10 @@ export const RaceSetupScreen: React.FC<RaceSetupScreenProps> = ({
                   key={track.id}
                   type="button"
                   onClick={() => onChangeConfig({ ...config, trackId: track.id })}
-                  className={`group rounded-2xl p-3 sm:p-3.5 text-right border transition-all backdrop-blur-md flex flex-col justify-between gap-2.5 min-h-[116px] ${
+                  className={`group rounded-2xl p-3 sm:p-3.5 text-right border transition-all flex flex-col justify-between gap-2.5 min-h-[116px] ${
                     active
-                      ? 'bg-slate-900/90 border-amber-400 shadow-lg shadow-amber-500/15'
-                      : 'bg-slate-950/70 border-white/15 hover:border-white/35 hover:bg-slate-900/80'
+                      ? 'bg-slate-900/95 border-amber-400 shadow-lg shadow-amber-500/15'
+                      : 'bg-slate-950/88 border-white/15 hover:border-white/35 hover:bg-slate-900/92'
                   }`}
                 >
                   <div className="flex items-start justify-between gap-2.5 w-full">
@@ -715,7 +721,7 @@ export const RaceSetupScreen: React.FC<RaceSetupScreenProps> = ({
         {/* 3. Center 3D Vehicle Preview Box + 4. Settings & Difficulty */}
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 sm:gap-4 items-stretch">
           {/* 3D Vehicle Preview Box */}
-          <section className="lg:col-span-7 rounded-2xl bg-slate-950/75 border border-white/15 backdrop-blur-md p-3.5 sm:p-4 flex flex-col justify-between gap-3">
+          <section className="lg:col-span-7 rounded-2xl bg-slate-950/90 border border-white/15 p-3.5 sm:p-4 flex flex-col justify-between gap-3">
             <div className="flex items-center justify-between gap-3">
               <div>
                 <div className="flex items-center gap-2 text-[11px] font-bold text-amber-300 flex-wrap">
@@ -746,6 +752,7 @@ export const RaceSetupScreen: React.FC<RaceSetupScreenProps> = ({
                   riderStyle={riderStyle}
                   quality={config.graphicsQuality}
                   atmosphere={atmosphere}
+                  graphicsMode={graphicsMode}
                 />
               </div>
 
@@ -844,7 +851,7 @@ export const RaceSetupScreen: React.FC<RaceSetupScreenProps> = ({
           </section>
 
           {/* 4. Settings & Difficulty */}
-          <section className="lg:col-span-5 rounded-2xl bg-slate-950/75 border border-white/15 backdrop-blur-md p-3.5 sm:p-4 flex flex-col justify-between gap-4">
+          <section className="lg:col-span-5 rounded-2xl bg-slate-950/90 border border-white/15 p-3.5 sm:p-4 flex flex-col justify-between gap-4">
             <div className="space-y-4">
               {/* Competitor Difficulty */}
               <div className="space-y-2">

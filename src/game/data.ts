@@ -1492,6 +1492,7 @@ export const DEFAULT_CONTROLS: ControlSettings = {
   steering: 'touch',
   gas: 'manual',
   sensitivity: 3,
+  graphicsMode: 'auto',
 };
 
 export const DEFAULT_RACE_CONFIG: RaceConfig = {
@@ -1593,10 +1594,15 @@ export function loadControlSettings(): ControlSettings {
     const raw = window.localStorage.getItem(CONTROLS_KEY);
     if (!raw) return DEFAULT_CONTROLS;
     const parsed = JSON.parse(raw) as Partial<ControlSettings>;
+    const gm = parsed.graphicsMode;
     return {
       steering: parsed.steering === 'joystick' || parsed.steering === 'tilt' ? parsed.steering : 'touch',
       gas: parsed.gas === 'auto' ? 'auto' : 'manual',
       sensitivity: Math.min(5, Math.max(1, Math.round(parsed.sensitivity ?? 3))),
+      graphicsMode:
+        gm === 'ultra_low' || gm === 'balanced' || gm === 'high' || gm === 'auto'
+          ? gm
+          : 'auto',
     };
   } catch {
     return DEFAULT_CONTROLS;

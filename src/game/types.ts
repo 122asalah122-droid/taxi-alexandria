@@ -152,10 +152,13 @@ export type StuntType = 'none' | 'wheelie' | 'superman' | 'stand' | 'nohands';
 export type CameraMode = 'chase' | 'hood' | 'aerial';
 export type RiderStyle = 'green_tracksuit' | 'black_jacket' | 'alex_blue';
 
+export type GraphicsMode = 'auto' | 'ultra_low' | 'balanced' | 'high';
+
 export interface ControlSettings {
   steering: SteeringMethod;
   gas: GasMethod;
   sensitivity: number; // 1..5
+  graphicsMode?: GraphicsMode;
 }
 
 export interface UpgradeLevels {

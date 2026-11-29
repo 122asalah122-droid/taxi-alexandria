@@ -669,7 +669,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => setActiveTab('garage')}
-                className="px-3.5 sm:px-4 py-2 rounded-xl bg-[#0f141e]/85 hover:bg-[#192334] border-[1.5px] border-[#d4af37] text-[#ffd700] font-bold text-xs sm:text-sm flex items-center gap-1.5 backdrop-blur-sm transition-all hover:scale-105 shadow-md"
+                className="px-3.5 sm:px-4 py-2 rounded-xl bg-[#0f141e]/95 hover:bg-[#192334] border-[1.5px] border-[#d4af37] text-[#ffd700] font-bold text-xs sm:text-sm flex items-center gap-1.5 transition-all hover:scale-105 shadow-md"
               >
                 <span aria-hidden="true">🔧</span>
                 <span>الجراج (GARAGE)</span>
@@ -678,7 +678,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => setRiderModalOpen(true)}
-                className="px-3.5 sm:px-4 py-2 rounded-xl bg-[#0f141e]/85 hover:bg-[#192334] border-[1.5px] border-[#d4af37] text-white font-bold text-xs sm:text-sm flex items-center gap-1.5 backdrop-blur-sm transition-all hover:scale-105 shadow-md"
+                className="px-3.5 sm:px-4 py-2 rounded-xl bg-[#0f141e]/95 hover:bg-[#192334] border-[1.5px] border-[#d4af37] text-white font-bold text-xs sm:text-sm flex items-center gap-1.5 transition-all hover:scale-105 shadow-md"
               >
                 <span aria-hidden="true">🚕</span>
                 <span>التاكسي والمناطق</span>
@@ -713,7 +713,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => setControlsModalOpen(true)}
-                className="px-3.5 sm:px-4 py-2 rounded-xl bg-[#0f141e]/85 hover:bg-[#192334] border-[1.5px] border-[#d4af37] text-white font-bold text-xs sm:text-sm flex items-center gap-1.5 backdrop-blur-sm transition-all hover:scale-105 shadow-md"
+                className="px-3.5 sm:px-4 py-2 rounded-xl bg-[#0f141e]/95 hover:bg-[#192334] border-[1.5px] border-[#d4af37] text-white font-bold text-xs sm:text-sm flex items-center gap-1.5 transition-all hover:scale-105 shadow-md"
               >
                 <span aria-hidden="true">⚙️</span>
                 <span>الإعدادات</span>
@@ -763,7 +763,7 @@ export default function App() {
                 setCameraMode('chase');
                 setRiderModalOpen(true);
               }}
-              className="group rounded-2xl bg-[#121926]/88 hover:bg-[#1e293d]/95 border border-[#ffd700]/45 hover:border-[#ffd700] p-3.5 sm:p-5 text-center backdrop-blur-md transition-all hover:-translate-y-1.5 shadow-xl cursor-pointer flex flex-col items-center justify-center gap-1"
+              className="group rounded-2xl bg-[#121926]/94 hover:bg-[#1e293d]/98 border border-[#ffd700]/45 hover:border-[#ffd700] p-3.5 sm:p-5 text-center transition-all hover:-translate-y-1.5 shadow-xl cursor-pointer flex flex-col items-center justify-center gap-1"
             >
               <span className="text-3xl sm:text-4xl mb-1" aria-hidden="true">🚕</span>
               <div className="text-base sm:text-lg font-extrabold text-white group-hover:text-[#ffd700] transition-colors">
@@ -783,7 +783,7 @@ export default function App() {
                 setActiveTab('play');
                 setGameState('RACE_SETUP');
               }}
-              className="group rounded-2xl bg-[#121926]/88 hover:bg-[#1e293d]/95 border border-white/15 hover:border-[#ffd700] p-3.5 sm:p-5 text-center backdrop-blur-md transition-all hover:-translate-y-1.5 shadow-xl cursor-pointer flex flex-col items-center justify-center gap-1"
+              className="group rounded-2xl bg-[#121926]/94 hover:bg-[#1e293d]/98 border border-white/15 hover:border-[#ffd700] p-3.5 sm:p-5 text-center transition-all hover:-translate-y-1.5 shadow-xl cursor-pointer flex flex-col items-center justify-center gap-1"
             >
               <span className="text-3xl sm:text-4xl mb-1" aria-hidden="true">🏆</span>
               <div className="text-base sm:text-lg font-extrabold text-white group-hover:text-[#ffd700] transition-colors">
@@ -801,7 +801,7 @@ export default function App() {
                 setActiveTab('play');
                 setGameState('MOTO_GARAGE');
               }}
-              className="group rounded-2xl bg-[#121926]/88 hover:bg-[#1e293d]/95 border border-white/15 hover:border-[#ffd700] p-3.5 sm:p-5 text-center backdrop-blur-md transition-all hover:-translate-y-1.5 shadow-xl cursor-pointer flex flex-col items-center justify-center gap-1"
+              className="group rounded-2xl bg-[#121926]/94 hover:bg-[#1e293d]/98 border border-white/15 hover:border-[#ffd700] p-3.5 sm:p-5 text-center transition-all hover:-translate-y-1.5 shadow-xl cursor-pointer flex flex-col items-center justify-center gap-1"
             >
               <span className="text-3xl sm:text-4xl mb-1" aria-hidden="true">🏍️</span>
               <div className="text-base sm:text-lg font-extrabold text-white group-hover:text-[#ffd700] transition-colors">
@@ -827,6 +827,7 @@ export default function App() {
           progress={progress}
           riderStyle="green_tracksuit"
           atmosphere={atmosphere}
+          graphicsMode={controls.graphicsMode}
           onChangeAtmosphere={setAtmosphere}
           onChangeConfig={handleChangeRaceConfig}
           onSelectMoto={handleSelectMoto}
@@ -845,6 +846,7 @@ export default function App() {
         <MotoGarageScreen
           progress={progress}
           atmosphere={atmosphere}
+          graphicsMode={controls.graphicsMode}
           onChangeAtmosphere={setAtmosphere}
           onSaveTuning={handleSaveMotoTuning}
           onSelectMoto={handleSelectMoto}
@@ -864,7 +866,7 @@ export default function App() {
         gameState !== 'MOTO_GARAGE' &&
         activeTab !== 'play' && (
         <div className="min-h-dvh flex flex-col bg-[#0B121C]">
-          <header className="sticky top-0 z-30 border-b border-white/10 bg-[#0D1623]/95 backdrop-blur-md px-4 sm:px-6 py-3 flex items-center justify-between gap-4">
+          <header className="sticky top-0 z-30 border-b border-white/10 bg-[#0D1623] px-4 sm:px-6 py-3 flex items-center justify-between gap-4">
             <button
               type="button"
               onClick={() => setActiveTab('play')}

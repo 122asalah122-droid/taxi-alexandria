@@ -53,7 +53,9 @@ import {
   createStoneMasonryTexture,
   createStreetLightPoolTexture,
   createYellowBlackCurbTexture,
+  setTextureResolutionScale,
 } from '../game/textures3d';
+import { getPerformanceProfile } from '../game/perfProfile';
 import { createRealisticTreeBundle } from '../game/trees3d';
 import {
   createCurvedRibbonGeometry as buildCurvedRibbonGeometry,
@@ -723,43 +725,25 @@ export const GameScene3D: React.FC<GameScene3DProps> = ({
     const timeOpt = TIME_OF_DAY_OPTIONS.find((t) => t.id === atmosphere) ?? TIME_OF_DAY_OPTIONS[0];
     const timeMultiplier = timeOpt.multiplier;
 
-    const isMobileDevice =
-      Boolean(window.matchMedia?.('(pointer: coarse)').matches) ||
-      /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent);
-
-    const isSoftwareGl = (() => {
-      try {
-        const probe = document.createElement('canvas').getContext('webgl2');
-        if (!probe) return true;
-        const ext = probe.getExtension('WEBGL_debug_renderer_info');
-        const param = ext ? ext.UNMASKED_RENDERER_WEBGL : probe.RENDERER;
-        const gpu = String(probe.getParameter(param));
-        probe.getExtension('WEBGL_lose_context')?.loseContext();
-        return /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(gpu);
-      } catch {
-        return true;
-      }
-    })();
-
-    const lowSpecOrMobile = isSoftwareGl || isMobileDevice || quality === 'low';
+    const perf = getPerformanceProfile(controlSettings.graphicsMode ?? 'auto', quality);
+    const isMobileDevice = perf.isMobileDevice;
+    const isSoftwareGl = perf.isSoftwareGl;
+    const lowSpecOrMobile = perf.tier !== 'high' || isSoftwareGl || isMobileDevice;
+    setTextureResolutionScale(perf.textureScale);
 
     const renderer = new THREE.WebGLRenderer({
-      antialias: !lowSpecOrMobile,
-      powerPreference: 'high-performance',
-      precision: isMobileDevice ? 'mediump' : 'highp',
+      antialias: perf.antialias,
+      stencil: false,
+      powerPreference: perf.tier === 'ultra_low' ? 'default' : 'high-performance',
+      precision: perf.tier !== 'high' ? 'mediump' : 'highp',
     });
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure =
       atmosphere === 'night' ? 1.08 : atmosphere === 'sunset' ? 1.14 : 1.1;
-    renderer.setPixelRatio(
-      isMobileDevice
-        ? Math.min(window.devicePixelRatio || 1, 0.85)
-        : lowSpecOrMobile
-          ? 1
-          : Math.min(window.devicePixelRatio || 1, quality === 'medium' ? 1.25 : 1.5),
-    );
-    renderer.shadowMap.enabled = !lowSpecOrMobile;
+    let currentPixelRatio = Math.min(window.devicePixelRatio || 1, perf.pixelRatioCap);
+    renderer.setPixelRatio(currentPixelRatio);
+    renderer.shadowMap.enabled = perf.shadows;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
     const width = Math.max(300, container.clientWidth || window.innerWidth);
@@ -794,38 +778,27 @@ export const GameScene3D: React.FC<GameScene3DProps> = ({
           ? 0xd88e66
           : 0xd6eaf8;
     scene.background = new THREE.Color(fogColor);
-    const isMobileLandscapeNow = isMobileDevice && width > height;
     scene.fog = new THREE.FogExp2(
       fogColor,
-      isMobileDevice && !isMobileLandscapeNow
-        ? atmosphere === 'night'
-          ? 0.0022
-          : atmosphere === 'sunset'
-            ? 0.0032
-            : 0.0018
-        : atmosphere === 'night'
-          ? 0.0016
-          : atmosphere === 'sunset'
-            ? 0.0026
-            : 0.0014,
+      (atmosphere === 'night' ? 0.0018 : atmosphere === 'sunset' ? 0.0028 : 0.0015) * perf.fogScale,
     );
 
     // Sky Dome (Moonlit Night with Stars / Sunset / Mediterranean Day)
     const skyMat = createSkyDomeMaterial(atmosphere);
     const skyDome = new THREE.Mesh(
       new THREE.SphereGeometry(
-        isMobileDevice && !isMobileLandscapeNow ? 260 : 420,
-        isMobileDevice ? 14 : 24,
-        isMobileDevice ? 10 : 16,
+        Math.max(175, perf.cameraFar - 12),
+        perf.tier === 'ultra_low' ? 10 : isMobileDevice ? 14 : 24,
+        perf.tier === 'ultra_low' ? 8 : isMobileDevice ? 10 : 16,
       ),
       skyMat,
     );
     scene.add(skyDome);
 
     // Build subtle neutral PMREM reflection map for glossy vehicles while keeping ground/asphalt/sidewalks completely reflection-free.
-    // On mobile/Android, skip heavy per-fragment PBR cubemap sampling (compensated via hemisphere fill) for much higher FPS.
+    // On mobile/low-RAM Android, skip heavy per-fragment PBR cubemap sampling (compensated via hemisphere fill) for much higher FPS.
     let envRenderTarget: THREE.WebGLRenderTarget | null = null;
-    if (!isMobileDevice) {
+    if (perf.usePbrEnvMap) {
       const pmremGenerator = new THREE.PMREMGenerator(renderer);
       const envScene = new THREE.Scene();
       const envSkyGeo = new THREE.SphereGeometry(40, 14, 10);
@@ -853,46 +826,58 @@ export const GameScene3D: React.FC<GameScene3DProps> = ({
       pmremGenerator.dispose();
     }
 
-    const maxAniso = isMobileDevice ? 1 : Math.min(4, renderer.capabilities.getMaxAnisotropy());
+    const maxAniso = Math.min(perf.maxAnisotropy, renderer.capabilities.getMaxAnisotropy());
     const modelFactory = createEntityModelFactory(maxAniso);
 
     const camera = new THREE.PerspectiveCamera(
       68,
       width / height,
       0.18,
-      isMobileDevice && !isMobileLandscapeNow ? 270 : 460,
+      perf.cameraFar,
     );
     camera.position.set(FORWARD_LANE_XS[1], 1.5, 0.2);
 
     // Natural neutral lighting so sky color never dyes the asphalt road or sidewalks blue
     const hemiLight = new THREE.HemisphereLight(
-      atmosphere === 'night' ? 0x3a3a3c : atmosphere === 'sunset' ? 0xf5d6bc : 0xfaf8f2,
-      atmosphere === 'night' ? 0x201e1c : atmosphere === 'sunset' ? 0x7a5c46 : 0x6b665e,
-      isMobileDevice
+      atmosphere === 'night' ? 0x474952 : atmosphere === 'sunset' ? 0xf5d6bc : 0xfaf8f2,
+      atmosphere === 'night' ? 0x262422 : atmosphere === 'sunset' ? 0x7a5c46 : 0x6b665e,
+      !perf.useNightPointLight
         ? atmosphere === 'night'
-          ? 0.48
+          ? 0.72
           : atmosphere === 'sunset'
-            ? 1.0
-            : 0.96
-        : atmosphere === 'night'
-          ? 0.38
-          : atmosphere === 'sunset'
-            ? 0.85
-            : 0.82,
+            ? 1.05
+            : 1.0
+        : isMobileDevice
+          ? atmosphere === 'night'
+            ? 0.52
+            : atmosphere === 'sunset'
+              ? 1.0
+              : 0.96
+          : atmosphere === 'night'
+            ? 0.38
+            : atmosphere === 'sunset'
+              ? 0.85
+              : 0.82,
     );
     scene.add(hemiLight);
 
     const sunLight = new THREE.DirectionalLight(
       atmosphere === 'night' ? 0xe4e4e4 : atmosphere === 'sunset' ? 0xffb066 : 0xfff8eb,
-      atmosphere === 'night' ? 0.45 : atmosphere === 'sunset' ? 2.45 : 1.95,
+      atmosphere === 'night'
+        ? perf.useNightPointLight
+          ? 0.45
+          : 0.68
+        : atmosphere === 'sunset'
+          ? 2.45
+          : 1.95,
     );
     sunLight.position.set(
       atmosphere === 'sunset' ? 88 : -45,
       atmosphere === 'night' ? 62 : atmosphere === 'sunset' ? 22 : 70,
       atmosphere === 'sunset' ? -48 : 35,
     );
-    sunLight.castShadow = !lowSpecOrMobile;
-    const shadowRes = quality === 'medium' ? 512 : 1024;
+    sunLight.castShadow = perf.shadows;
+    const shadowRes = perf.shadowMapSize;
     sunLight.shadow.mapSize.set(shadowRes, shadowRes);
     sunLight.shadow.camera.near = 5;
     sunLight.shadow.camera.far = 230;
@@ -906,7 +891,7 @@ export const GameScene3D: React.FC<GameScene3DProps> = ({
     scene.add(sunLight);
     scene.add(sunLight.target);
 
-    if (atmosphere === 'sunset' && !isMobileDevice) {
+    if (atmosphere === 'sunset' && perf.tier === 'high' && !isMobileDevice) {
       // Soft warm neutral rim fill from city side (-X) with zero blue/violet cast on ground
       const twilightRim = new THREE.DirectionalLight(0xfde6cc, 0.28);
       twilightRim.position.set(-55, 38, 40);
@@ -914,13 +899,15 @@ export const GameScene3D: React.FC<GameScene3DProps> = ({
     }
 
     // Overhead golden streetlamp PointLight(s) that glide from lamppost to lamppost at night.
-    // On mobile/Android, use 1 wider gliding light instead of 2 to halve dynamic PointLight shader cost!
+    // Disabled on ultra-low phones (compensated by boosted hemisphere/directional fill & glowing lamps) to eliminate per-fragment PointLight cost.
     const overheadLampLight =
-      atmosphere === 'night'
+      atmosphere === 'night' && perf.useNightPointLight
         ? new THREE.PointLight(0xffca68, isMobileDevice ? 96 : 82, isMobileDevice ? 56 : 48, 1.32)
         : null;
     const overheadLampLightAhead =
-      atmosphere === 'night' && !isMobileDevice ? new THREE.PointLight(0xffc258, 76, 48, 1.32) : null;
+      atmosphere === 'night' && perf.tier === 'high' && !isMobileDevice
+        ? new THREE.PointLight(0xffc258, 76, 48, 1.32)
+        : null;
     if (overheadLampLight) {
       overheadLampLight.position.set(0, 6.2, -16);
       scene.add(overheadLampLight);
@@ -959,87 +946,94 @@ export const GameScene3D: React.FC<GameScene3DProps> = ({
           ? new THREE.Color(0x1d4ed8).multiplyScalar(0.38)
           : new THREE.Color(0x2563eb).multiplyScalar(0.52);
 
-    const seaMat = isMobileDevice
-      ? new THREE.MeshStandardMaterial({
+    const seaMat = !perf.useSeaWaveShader
+      ? new THREE.MeshBasicMaterial({
           map: seaTex,
-          color: atmosphere === 'night' ? 0x0b357a : atmosphere === 'sunset' ? 0x144ea8 : 0x1565d8,
-          roughness: atmosphere === 'sunset' ? 0.14 : 0.18,
-          metalness: atmosphere === 'sunset' ? 0.34 : 0.2,
-          envMapIntensity: atmosphere === 'sunset' ? 1.3 : 1.05,
+          color: atmosphere === 'night' ? 0x164ca6 : atmosphere === 'sunset' ? 0x2563d4 : 0x2684ff,
         })
-      : new THREE.MeshPhysicalMaterial({
-          map: seaTex,
-          color: atmosphere === 'night' ? 0x0b357a : atmosphere === 'sunset' ? 0x144ea8 : 0x1565d8,
-          roughness: atmosphere === 'sunset' ? 0.1 : 0.14,
-          metalness: atmosphere === 'sunset' ? 0.38 : 0.22,
-          clearcoat: 0.94,
-          clearcoatRoughness: 0.1,
-          envMapIntensity: atmosphere === 'sunset' ? 1.45 : 1.1,
-        });
-    seaMat.onBeforeCompile = (shader) => {
-      shader.uniforms.uTime = seaUniformTime;
-      shader.uniforms.uGlitter = { value: seaGlitterColor };
-      shader.uniforms.uFoamColor = { value: seaFoamColor };
-      shader.uniforms.uTurquoise = { value: seaTurquoiseColor };
-      shader.vertexShader =
-        `
-        uniform float uTime;
-        varying vec3 vWorldPos;
-        ` +
-        shader.vertexShader.replace(
-          '#include <begin_vertex>',
+      : isMobileDevice
+        ? new THREE.MeshStandardMaterial({
+            map: seaTex,
+            color: atmosphere === 'night' ? 0x0b357a : atmosphere === 'sunset' ? 0x144ea8 : 0x1565d8,
+            roughness: atmosphere === 'sunset' ? 0.14 : 0.18,
+            metalness: atmosphere === 'sunset' ? 0.34 : 0.2,
+            envMapIntensity: atmosphere === 'sunset' ? 1.3 : 1.05,
+          })
+        : new THREE.MeshPhysicalMaterial({
+            map: seaTex,
+            color: atmosphere === 'night' ? 0x0b357a : atmosphere === 'sunset' ? 0x144ea8 : 0x1565d8,
+            roughness: atmosphere === 'sunset' ? 0.1 : 0.14,
+            metalness: atmosphere === 'sunset' ? 0.38 : 0.22,
+            clearcoat: 0.94,
+            clearcoatRoughness: 0.1,
+            envMapIntensity: atmosphere === 'sunset' ? 1.45 : 1.1,
+          });
+    if (perf.useSeaWaveShader) {
+      seaMat.onBeforeCompile = (shader) => {
+        shader.uniforms.uTime = seaUniformTime;
+        shader.uniforms.uGlitter = { value: seaGlitterColor };
+        shader.uniforms.uFoamColor = { value: seaFoamColor };
+        shader.uniforms.uTurquoise = { value: seaTurquoiseColor };
+        shader.vertexShader =
           `
-          #include <begin_vertex>
-          vec4 wp = modelMatrix * vec4(transformed, 1.0);
-          float w1 = sin(wp.x * 0.22 + uTime * 2.2 + sin(wp.z * 0.055) * 1.3) * 0.18;
-          float w2 = cos(wp.x * 0.41 + wp.z * 0.14 + uTime * 2.85) * 0.09;
-          float w3 = sin(wp.z * 0.09 - uTime * 1.4) * 0.06;
-          transformed.z += w1 + w2 + w3;
-          vWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;
-          `,
-        );
-      shader.fragmentShader =
-        `
-        uniform float uTime;
-        uniform vec3 uGlitter;
-        uniform vec3 uFoamColor;
-        uniform vec3 uTurquoise;
-        varying vec3 vWorldPos;
-        ` +
-        shader.fragmentShader.replace(
-          '#include <emissivemap_fragment>',
+          uniform float uTime;
+          varying vec3 vWorldPos;
+          ` +
+          shader.vertexShader.replace(
+            '#include <begin_vertex>',
+            `
+            #include <begin_vertex>
+            vec4 wp = modelMatrix * vec4(transformed, 1.0);
+            float w1 = sin(wp.x * 0.22 + uTime * 2.2 + sin(wp.z * 0.055) * 1.3) * 0.18;
+            float w2 = cos(wp.x * 0.41 + wp.z * 0.14 + uTime * 2.85) * 0.09;
+            float w3 = sin(wp.z * 0.09 - uTime * 1.4) * 0.06;
+            transformed.z += w1 + w2 + w3;
+            vWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;
+            `,
+          );
+        shader.fragmentShader =
           `
-          #include <emissivemap_fragment>
-          // Rolling Mediterranean swells moving inward toward the Corniche (-X)
-          float swellPhase1 = vWorldPos.x * 0.34 + uTime * 2.15 + sin(vWorldPos.z * 0.08 + uTime * 0.55) * 1.55;
-          float swellPhase2 = vWorldPos.x * 0.58 + uTime * 2.95 - sin(vWorldPos.z * 0.13 - uTime * 0.72) * 1.15;
-          float waveA = sin(swellPhase1) * 0.5 + 0.5;
-          float waveB = sin(swellPhase2) * 0.5 + 0.5;
-          float crestMask = pow(clamp(waveA * 0.68 + waveB * 0.32, 0.0, 1.0), 4.2);
-          float frothSparkle = sin(vWorldPos.z * 0.52 + uTime * 1.8) * 0.3 + 0.7;
-          float whitecap = smoothstep(0.42, 0.88, crestMask * frothSparkle);
+          uniform float uTime;
+          uniform vec3 uGlitter;
+          uniform vec3 uFoamColor;
+          uniform vec3 uTurquoise;
+          varying vec3 vWorldPos;
+          ` +
+          shader.fragmentShader.replace(
+            '#include <emissivemap_fragment>',
+            `
+            #include <emissivemap_fragment>
+            // Rolling Mediterranean swells moving inward toward the Corniche (-X)
+            float swellPhase1 = vWorldPos.x * 0.34 + uTime * 2.15 + sin(vWorldPos.z * 0.08 + uTime * 0.55) * 1.55;
+            float swellPhase2 = vWorldPos.x * 0.58 + uTime * 2.95 - sin(vWorldPos.z * 0.13 - uTime * 0.72) * 1.15;
+            float waveA = sin(swellPhase1) * 0.5 + 0.5;
+            float waveB = sin(swellPhase2) * 0.5 + 0.5;
+            float crestMask = pow(clamp(waveA * 0.68 + waveB * 0.32, 0.0, 1.0), 4.2);
+            float frothSparkle = sin(vWorldPos.z * 0.52 + uTime * 1.8) * 0.3 + 0.7;
+            float whitecap = smoothstep(0.42, 0.88, crestMask * frothSparkle);
 
-          // Sunlit turquoise water glow on rising wave slopes + crisp white foam crests
-          float slopeGlow = smoothstep(0.28, 0.86, waveA);
-          float s1 = sin(vWorldPos.x * 0.65 + uTime * 2.6);
-          float s2 = cos(vWorldPos.z * 0.48 - uTime * 2.05);
-          float glitter = pow(max(0.0, s1 * s2), 5.0);
+            // Sunlit turquoise water glow on rising wave slopes + crisp white foam crests
+            float slopeGlow = smoothstep(0.28, 0.86, waveA);
+            float s1 = sin(vWorldPos.x * 0.65 + uTime * 2.6);
+            float s2 = cos(vWorldPos.z * 0.48 - uTime * 2.05);
+            float glitter = pow(max(0.0, s1 * s2), 5.0);
 
-          totalEmissiveRadiance += uTurquoise * slopeGlow * 0.45 + uFoamColor * whitecap * 0.78 + uGlitter * glitter;
-          `,
-        );
-    };
+            totalEmissiveRadiance += uTurquoise * slopeGlow * 0.45 + uFoamColor * whitecap * 0.78 + uGlitter * glitter;
+            `,
+          );
+      };
+    }
 
     // Mediterranean Sea strictly OUTSIDE the Corniche seawall (x >= roadCenterX + 15.2) with tight curve tracking so zero sea ever touches the black road or sidewalks!
     const seaWidth = 510;
     const seaZSegs = Math.min(
-      isMobileDevice ? 480 : 720,
-      Math.max(220, Math.round(ROUTE_SPAN / (isMobileDevice ? 20 : 14))),
+      perf.seaZSegsMax,
+      Math.max(80, Math.round(ROUTE_SPAN / (perf.tier === 'ultra_low' ? 60 : isMobileDevice ? 28 : 14))),
     );
     const seaGeo = new THREE.PlaneGeometry(
       seaWidth,
       ROUTE_SPAN + 260,
-      isMobileDevice ? 24 : 72,
+      perf.seaWidthSegs,
       seaZSegs,
     );
     const seaPosAttr = seaGeo.attributes.position;
@@ -1096,7 +1090,7 @@ export const GameScene3D: React.FC<GameScene3DProps> = ({
     }
 
     // Dynamic 3D Rolling Wave Crests & Breakwater Rock Sea-Spray Splash Plumes (recycled around player z)
-    const WAVE_CREST_COUNT = isMobileDevice ? 8 : 32;
+    const WAVE_CREST_COUNT = perf.waveCrestCount;
     const waveCrestGeo = new THREE.CylinderGeometry(0.32, 0.62, 1, 6, 1, false, 0, Math.PI);
     waveCrestGeo.rotateZ(Math.PI / 2);
     waveCrestGeo.rotateY(Math.PI / 2);
@@ -1109,20 +1103,23 @@ export const GameScene3D: React.FC<GameScene3DProps> = ({
       opacity: atmosphere === 'night' ? 0.72 : 0.84,
       depthWrite: false,
     });
-    const rollingWaveInst = new THREE.InstancedMesh(waveCrestGeo, waveCrestMat, WAVE_CREST_COUNT);
-    rollingWaveInst.frustumCulled = false;
-    rollingWaveInst.renderOrder = 3;
+    const rollingWaveInst =
+      WAVE_CREST_COUNT > 0 ? new THREE.InstancedMesh(waveCrestGeo, waveCrestMat, WAVE_CREST_COUNT) : null;
+    if (rollingWaveInst) {
+      rollingWaveInst.frustumCulled = false;
+      rollingWaveInst.renderOrder = 3;
+    }
     const rollingWaveSpecs = Array.from({ length: WAVE_CREST_COUNT }, (_, i) => ({
-      zRel: 24 - (i / WAVE_CREST_COUNT) * 235,
+      zRel: 24 - (i / Math.max(1, WAVE_CREST_COUNT)) * 235,
       phase: (i * 0.73) % 1,
       speed: 0.145 + (i % 5) * 0.018,
       length: 11 + (i % 4) * 4.5,
       height: 0.52 + (i % 3) * 0.22,
       rowBand: i % 3,
     }));
-    if (!isUrbanCircuitTrack && districtHasSea) scene.add(rollingWaveInst);
+    if (rollingWaveInst && !isUrbanCircuitTrack && districtHasSea) scene.add(rollingWaveInst);
 
-    const SPRAY_PLUME_COUNT = isMobileDevice ? 4 : 22;
+    const SPRAY_PLUME_COUNT = perf.tier === 'ultra_low' ? 0 : perf.tier === 'balanced' ? 3 : 20;
     const sprayGeo = new THREE.DodecahedronGeometry(0.95, 0);
     const sprayMat = new THREE.MeshBasicMaterial({
       color: atmosphere === 'night' ? 0xe0f2fe : atmosphere === 'sunset' ? 0xfff3e0 : 0xffffff,
@@ -1130,17 +1127,19 @@ export const GameScene3D: React.FC<GameScene3DProps> = ({
       opacity: atmosphere === 'night' ? 0.44 : 0.62,
       depthWrite: false,
     });
-    const sprayInst = new THREE.InstancedMesh(sprayGeo, sprayMat, SPRAY_PLUME_COUNT);
-    sprayInst.frustumCulled = false;
-    sprayInst.renderOrder = 4;
+    const sprayInst = SPRAY_PLUME_COUNT > 0 ? new THREE.InstancedMesh(sprayGeo, sprayMat, SPRAY_PLUME_COUNT) : null;
+    if (sprayInst) {
+      sprayInst.frustumCulled = false;
+      sprayInst.renderOrder = 4;
+    }
     const spraySpecs = Array.from({ length: SPRAY_PLUME_COUNT }, (_, i) => ({
-      zRel: 18 - (i / SPRAY_PLUME_COUNT) * 205,
+      zRel: 18 - (i / Math.max(1, SPRAY_PLUME_COUNT)) * 205,
       phase: (i * 0.618) % 1,
       rate: 0.24 + (i % 4) * 0.045,
       xOff: 15.8 + (i % 3) * 1.15,
       maxHeight: 1.45 + (i % 4) * 0.48,
     }));
-    if (!isUrbanCircuitTrack && districtHasSea) scene.add(sprayInst);
+    if (sprayInst && !isUrbanCircuitTrack && districtHasSea) scene.add(sprayInst);
 
     // Coastal Breakwater Rocks along the RIGHT (+X) Mediterranean Sea edge
     const rockPositions: { x: number; z: number; sx: number; sy: number; rot: number }[] = [];
@@ -2464,32 +2463,42 @@ export const GameScene3D: React.FC<GameScene3DProps> = ({
     }
 
     // 6. Harmonized Authentic Alexandria Mediterranean Heritage Buildings (Limestone, Cream, Ochre & Sandstone)
-    const facadeVariants = [0, 1, 2, 3, 4, 5, 6, 0, 1, 2, 3, 4];
-    const facadeTextures = [
-      createAlexBuildingFacadeTexture('#EDE3D2', '#2B4A5E', '#FAF6EE', 0, maxAniso),
-      createAlexBuildingFacadeTexture('#E2D1B3', '#2F5446', '#F8F4EC', 1, maxAniso),
-      createAlexBuildingFacadeTexture('#F1ECE1', '#3B4C5E', '#FFFFFF', 2, maxAniso),
-      createAlexBuildingFacadeTexture('#D9C09A', '#5C3D28', '#FBF6EC', 3, maxAniso),
-      createAlexBuildingFacadeTexture('#D8B59C', '#4A352A', '#FAF3EC', 4, maxAniso),
-      createAlexBuildingFacadeTexture('#E6DEC8', '#2E5245', '#F7F5EE', 5, maxAniso),
-      createAlexBuildingFacadeTexture('#D2D4CE', '#2A4359', '#F5F7F8', 6, maxAniso),
-      createAlexBuildingFacadeTexture('#DFC7A3', '#66432B', '#FCF7EE', 0, maxAniso),
-      createAlexBuildingFacadeTexture('#E8DFCE', '#325163', '#FAF8F2', 1, maxAniso),
-      createAlexBuildingFacadeTexture('#D6B898', '#4F3626', '#FBF4EA', 2, maxAniso),
-      createAlexBuildingFacadeTexture('#EFE7D6', '#334E42', '#FFFDF8', 3, maxAniso),
-      createAlexBuildingFacadeTexture('#CEB497', '#3D312B', '#F8F2EA', 4, maxAniso),
+    const allFacadeSpecs: [string, string, string, number][] = [
+      ['#EDE3D2', '#2B4A5E', '#FAF6EE', 0],
+      ['#E2D1B3', '#2F5446', '#F8F4EC', 1],
+      ['#F1ECE1', '#3B4C5E', '#FFFFFF', 2],
+      ['#D9C09A', '#5C3D28', '#FBF6EC', 3],
+      ['#D8B59C', '#4A352A', '#FAF3EC', 4],
+      ['#E6DEC8', '#2E5245', '#F7F5EE', 5],
+      ['#D2D4CE', '#2A4359', '#F5F7F8', 6],
+      ['#DFC7A3', '#66432B', '#FCF7EE', 0],
+      ['#E8DFCE', '#325163', '#FAF8F2', 1],
+      ['#D6B898', '#4F3626', '#FBF4EA', 2],
+      ['#EFE7D6', '#334E42', '#FFFDF8', 3],
+      ['#CEB497', '#3D312B', '#F8F2EA', 4],
     ];
-    const windowGlowTextures = facadeVariants.map((variant) =>
-      createAlexBuildingWindowGlowTexture(variant, maxAniso),
+    const activeFacadeSpecs = allFacadeSpecs.slice(0, perf.facadeVariantsCount);
+    const facadeTextures = activeFacadeSpecs.map(([base, shutter, trim, variant]) =>
+      createAlexBuildingFacadeTexture(base, shutter, trim, variant, maxAniso),
     );
+    const windowGlowTextures =
+      atmosphere !== 'day'
+        ? activeFacadeSpecs.map(([, , , variant]) =>
+            createAlexBuildingWindowGlowTexture(variant, maxAniso),
+          )
+        : [];
     const facadeMats = facadeTextures.map(
       (tex, idx) =>
         new THREE.MeshStandardMaterial({
           map: tex,
           roughness: 0.72,
-          emissive: new THREE.Color(0xffd584),
-          emissiveMap: windowGlowTextures[idx],
-          emissiveIntensity: atmosphere === 'night' ? 2.8 : atmosphere === 'sunset' ? 0.95 : 0.05,
+          ...(atmosphere !== 'day'
+            ? {
+                emissive: new THREE.Color(0xffd584),
+                emissiveMap: windowGlowTextures[idx],
+                emissiveIntensity: atmosphere === 'night' ? 2.8 : 0.95,
+              }
+            : {}),
         }),
     );
 
@@ -2620,20 +2629,22 @@ export const GameScene3D: React.FC<GameScene3DProps> = ({
         const cosY = Math.cos(yaw);
         const sinY = Math.sin(yaw);
 
-        const floors = Math.floor((h - 4.5) / 3.4);
-        const balSpan = Math.min(4.6, d * 0.28);
-        const balOff = d * 0.25;
-        for (let f = 0; f < Math.min(floors, 7); f++) {
-          const by = 5.4 + f * 3.4;
-          for (const oz of [-balOff, balOff]) {
-            const lx = -(frontOffset - 0.5);
-            balconySlabs.push({
-              x: roadX + lx * cosY + oz * sinY,
-              y: by,
-              z: bz - lx * sinY + oz * cosY,
-              yaw,
-              d: balSpan,
-            });
+        if (perf.includeBalconies) {
+          const floors = Math.floor((h - 4.5) / 3.4);
+          const balSpan = Math.min(4.6, d * 0.28);
+          const balOff = d * 0.25;
+          for (let f = 0; f < Math.min(floors, 7); f++) {
+            const by = 5.4 + f * 3.4;
+            for (const oz of [-balOff, balOff]) {
+              const lx = -(frontOffset - 0.5);
+              balconySlabs.push({
+                x: roadX + lx * cosY + oz * sinY,
+                y: by,
+                z: bz - lx * sinY + oz * cosY,
+                yaw,
+                d: balSpan,
+              });
+            }
           }
         }
 
@@ -2786,7 +2797,7 @@ export const GameScene3D: React.FC<GameScene3DProps> = ({
       );
       const bulbsPerShop = atmosphere === 'night' ? 4 : 2;
       const awningBulbInst =
-        atmosphere !== 'day'
+        perf.includeAwningBulbs && atmosphere !== 'day'
           ? new THREE.InstancedMesh(
               new THREE.SphereGeometry(atmosphere === 'night' ? 0.17 : 0.14, 8, 8),
               new THREE.MeshStandardMaterial({
@@ -2835,7 +2846,9 @@ export const GameScene3D: React.FC<GameScene3DProps> = ({
       // Sidewalk kept solid pure #000000 black with crisp white edge at all times (no colored ground spill pools)
     }
 
-    const cafeSpots = shopInstances.filter((s) => s.kind === 'cafe' || s.kind === 'restaurant');
+    const cafeSpots = perf.includeCafeTables
+      ? shopInstances.filter((s, idx) => (s.kind === 'cafe' || s.kind === 'restaurant') && idx % perf.cafeTableStride === 0)
+      : [];
     const tableList: { x: number; z: number; color: number }[] = [];
     cafeSpots.forEach((cs, idx) => {
       const cosY = Math.cos(cs.yaw);
@@ -2843,7 +2856,9 @@ export const GameScene3D: React.FC<GameScene3DProps> = ({
       const tx = cs.frontX + 2.9 * cosY;
       const tz = cs.z - 2.9 * sinY;
       tableList.push({ x: tx + 1.9 * sinY, z: tz + 1.9 * cosY, color: idx % 2 === 0 ? 0xd97706 : 0x0284c7 });
-      tableList.push({ x: tx - 1.9 * sinY, z: tz - 1.9 * cosY, color: idx % 2 === 0 ? 0xdc2626 : 0x10b981 });
+      if (perf.tier === 'high') {
+        tableList.push({ x: tx - 1.9 * sinY, z: tz - 1.9 * cosY, color: idx % 2 === 0 ? 0xdc2626 : 0x10b981 });
+      }
     });
 
     if (tableList.length > 0) {
@@ -2929,7 +2944,7 @@ export const GameScene3D: React.FC<GameScene3DProps> = ({
       0x38bdf8, 0xf472b6, 0x34d399, 0xfbbf24, 0xa78bfa, 0xef4444, 0xffffff, 0xf97316,
     ];
     const staticPeople: { x: number; z: number; rotY: number; color: number }[] = [];
-    const staticPedStep = isMobileDevice ? 56 : 28;
+    const staticPedStep = perf.staticPedStep;
     for (let pz = 25, ci = 0; pz >= Z_END + 140; pz -= staticPedStep, ci++) {
       const roadX = getRoadCenterX(pz);
       if (!hasStanleyBridge || Math.abs(pz - STANLEY_BRIDGE_Z) >= 92) {
@@ -3413,10 +3428,10 @@ export const GameScene3D: React.FC<GameScene3DProps> = ({
       }
     }
 
-    // Live 3D Rearview Mirror Render Target (active on desktop GPU POV mode; disabled on mobile for 2x FPS)
+    // Live 3D Rearview Mirror Render Target (active on desktop high tier only; disabled on mobile for 2x FPS)
     const mirrorW = quality === 'medium' ? 160 : 192;
     const mirrorH = quality === 'medium' ? 104 : 128;
-    const mirrorRT = !lowSpecOrMobile ? new THREE.WebGLRenderTarget(mirrorW, mirrorH) : null;
+    const mirrorRT = perf.useLiveMirror ? new THREE.WebGLRenderTarget(mirrorW, mirrorH) : null;
     const mirrorCam = mirrorRT ? new THREE.PerspectiveCamera(56, mirrorW / mirrorH, 0.25, 210) : null;
     if (mirrorRT && playerRig) {
       playerRig.setMirrorTexture?.(cameraModeRef.current === 'hood' ? mirrorRT.texture : null);
@@ -3471,11 +3486,13 @@ export const GameScene3D: React.FC<GameScene3DProps> = ({
     };
 
     if (playerRig) {
-      headlight = new THREE.SpotLight(0xfff6d6, 0, 148, Math.PI * 0.32, 0.52, 1.1);
-      headlight.position.set(0, isDualHeadlightVehicle ? 0.92 : 1.05, isDualHeadlightVehicle ? -2.0 : -1.1);
-      headlight.target.position.set(0, 0.2, -46);
-      playerRig.group.add(headlight);
-      playerRig.group.add(headlight.target);
+      if (perf.useDynamicSpotLight) {
+        headlight = new THREE.SpotLight(0xfff6d6, 0, 148, Math.PI * 0.32, 0.52, 1.1);
+        headlight.position.set(0, isDualHeadlightVehicle ? 0.92 : 1.05, isDualHeadlightVehicle ? -2.0 : -1.1);
+        headlight.target.position.set(0, 0.2, -46);
+        playerRig.group.add(headlight);
+        playerRig.group.add(headlight.target);
+      }
 
       const beamTex = createHeadlightBeamTexture(isDualHeadlightVehicle);
       extraTexturesToDispose.push(beamTex);
@@ -3610,7 +3627,7 @@ export const GameScene3D: React.FC<GameScene3DProps> = ({
     hornRing.visible = false;
     scene.add(hornRing);
 
-    if (!isSoftwareGl) {
+    if (perf.precompileShaders) {
       renderer.compile(scene, camera);
     }
 
@@ -4536,9 +4553,13 @@ export const GameScene3D: React.FC<GameScene3DProps> = ({
       };
     };
 
+    const sharedViolatorGeo = new THREE.OctahedronGeometry(0.45, 0);
+    const sharedViolatorMat = new THREE.MeshBasicMaterial({ color: 0xef4444 });
+    let lastCanStopViolator = false;
+
     const spawnTraffic = () => {
       if (isCheckpointMode && sim.checkpointSubPhase !== 'chase') return;
-      const maxTrafficCount = isPracticeSubMode ? 5 : isMobileDevice ? 14 : 26;
+      const maxTrafficCount = isPracticeSubMode ? 5 : perf.maxTrafficCount;
       if (sim.traffic.length >= maxTrafficCount) return;
       const playerDir = sim.travelDir;
       const isOncoming = Math.random() < 0.36;
@@ -4589,10 +4610,7 @@ export const GameScene3D: React.FC<GameScene3DProps> = ({
         Math.random() < 0.38;
       let violatorMarker: THREE.Mesh | undefined;
       if (isViolator) {
-        violatorMarker = new THREE.Mesh(
-          new THREE.OctahedronGeometry(0.45, 0),
-          new THREE.MeshBasicMaterial({ color: 0xef4444 }),
-        );
+        violatorMarker = new THREE.Mesh(sharedViolatorGeo, sharedViolatorMat);
         violatorMarker.position.set(0, 2.35, 0);
         rig.group.add(violatorMarker);
       }
@@ -4797,24 +4815,13 @@ export const GameScene3D: React.FC<GameScene3DProps> = ({
       const vv = window.visualViewport;
       const w = Math.max(300, Math.round(vv?.width || container.clientWidth || window.innerWidth));
       const h = Math.max(200, Math.round(vv?.height || container.clientHeight || window.innerHeight));
-      const mobileLand = isMobileDevice && w > h;
-      const targetFar = isMobileDevice && !mobileLand ? 270 : 460;
+      const targetFar = perf.cameraFar;
       if (camera.far !== targetFar) {
         camera.far = targetFar;
       }
       if (scene.fog instanceof THREE.FogExp2) {
         scene.fog.density =
-          isMobileDevice && !mobileLand
-            ? atmosphere === 'night'
-              ? 0.0022
-              : atmosphere === 'sunset'
-                ? 0.0032
-                : 0.0018
-            : atmosphere === 'night'
-              ? 0.0016
-              : atmosphere === 'sunset'
-                ? 0.0026
-                : 0.0014;
+          (atmosphere === 'night' ? 0.0018 : atmosphere === 'sunset' ? 0.0028 : 0.0015) * perf.fogScale;
       }
       camera.aspect = w / h;
       camera.updateProjectionMatrix();
@@ -4939,78 +4946,82 @@ export const GameScene3D: React.FC<GameScene3DProps> = ({
       shoreFoamTex.offset.y = (shoreFoamTex.offset.y + dt * 0.08) % 1;
 
       if (!isUrbanCircuitTrack && updateSeaInst) {
-        for (let i = 0; i < WAVE_CREST_COUNT; i++) {
-          const w = rollingWaveSpecs[i];
-          const wz = sim.z + w.zRel;
-          if (wz > -92 || wz < Z_END + 20) {
-            _dummy.position.set(0, -40, wz);
-            _dummy.scale.set(0.001, 0.001, 0.001);
-            _dummy.rotation.set(0, 0, 0);
+        if (rollingWaveInst && WAVE_CREST_COUNT > 0) {
+          for (let i = 0; i < WAVE_CREST_COUNT; i++) {
+            const w = rollingWaveSpecs[i];
+            const wz = sim.z + w.zRel;
+            if (wz > -92 || wz < Z_END + 20) {
+              _dummy.position.set(0, -40, wz);
+              _dummy.scale.set(0.001, 0.001, 0.001);
+              _dummy.rotation.set(0, 0, 0);
+              _dummy.updateMatrix();
+              rollingWaveInst.setMatrixAt(i, _dummy.matrix);
+              continue;
+            }
+            // Cycle progresses 0 -> 1 as each wave marches inward from open sea toward the Corniche seawall
+            const cycle = (w.phase + elapsed * w.speed) % 1;
+            const distFromShore = 58 - cycle * 42 + w.rowBand * 9;
+            const swellEnv = Math.sin(cycle * Math.PI);
+            const nearShoreBoost = 1 + Math.pow(cycle, 2.2) * 0.65;
+            const roadX = getRoadCenterX(wz);
+            const yaw = getRoadYawAt(wz);
+            _dummy.position.set(
+              roadX + distFromShore,
+              -0.70 + swellEnv * w.height * nearShoreBoost * 0.62,
+              wz,
+            );
+            _dummy.rotation.set(0, yaw, -0.18 * cycle);
+            _dummy.scale.set(
+              1.2 + swellEnv * 0.9,
+              Math.max(0.05, swellEnv * w.height * nearShoreBoost),
+              w.length * (0.85 + swellEnv * 0.3),
+            );
             _dummy.updateMatrix();
             rollingWaveInst.setMatrixAt(i, _dummy.matrix);
-            continue;
           }
-          // Cycle progresses 0 -> 1 as each wave marches inward from open sea toward the Corniche seawall
-          const cycle = (w.phase + elapsed * w.speed) % 1;
-          const distFromShore = 58 - cycle * 42 + w.rowBand * 9;
-          const swellEnv = Math.sin(cycle * Math.PI);
-          const nearShoreBoost = 1 + Math.pow(cycle, 2.2) * 0.65;
-          const roadX = getRoadCenterX(wz);
-          const yaw = getRoadYawAt(wz);
-          _dummy.position.set(
-            roadX + distFromShore,
-            -0.70 + swellEnv * w.height * nearShoreBoost * 0.62,
-            wz,
-          );
-          _dummy.rotation.set(0, yaw, -0.18 * cycle);
-          _dummy.scale.set(
-            1.2 + swellEnv * 0.9,
-            Math.max(0.05, swellEnv * w.height * nearShoreBoost),
-            w.length * (0.85 + swellEnv * 0.3),
-          );
-          _dummy.updateMatrix();
-          rollingWaveInst.setMatrixAt(i, _dummy.matrix);
+          rollingWaveInst.instanceMatrix.needsUpdate = true;
         }
-        rollingWaveInst.instanceMatrix.needsUpdate = true;
 
-        for (let i = 0; i < SPRAY_PLUME_COUNT; i++) {
-          const sp = spraySpecs[i];
-          const sz = sim.z + sp.zRel;
-          if (sz > -90 || sz < Z_END + 30 || (hasStanleyBridge && Math.abs(sz - STANLEY_BRIDGE_Z) < 88)) {
-            _dummy.position.set(0, -40, sz);
-            _dummy.scale.set(0.001, 0.001, 0.001);
-            _dummy.rotation.set(0, 0, 0);
+        if (sprayInst && SPRAY_PLUME_COUNT > 0) {
+          for (let i = 0; i < SPRAY_PLUME_COUNT; i++) {
+            const sp = spraySpecs[i];
+            const sz = sim.z + sp.zRel;
+            if (sz > -90 || sz < Z_END + 30 || (hasStanleyBridge && Math.abs(sz - STANLEY_BRIDGE_Z) < 88)) {
+              _dummy.position.set(0, -40, sz);
+              _dummy.scale.set(0.001, 0.001, 0.001);
+              _dummy.rotation.set(0, 0, 0);
+              _dummy.updateMatrix();
+              sprayInst.setMatrixAt(i, _dummy.matrix);
+              continue;
+            }
+            // Sharp splash burst on the first 45% of each wave impact cycle, quiet trough afterwards
+            const t = (sp.phase + elapsed * sp.rate) % 1;
+            if (t > 0.48) {
+              _dummy.position.set(0, -40, sz);
+              _dummy.scale.set(0.001, 0.001, 0.001);
+              _dummy.updateMatrix();
+              sprayInst.setMatrixAt(i, _dummy.matrix);
+              continue;
+            }
+            const u = t / 0.48;
+            const rise = Math.sin(u * Math.PI);
+            const roadX = getRoadCenterX(sz);
+            _dummy.position.set(
+              roadX + sp.xOff - u * 1.1,
+              0.08 + rise * sp.maxHeight,
+              sz + Math.sin(elapsed * 2 + i) * 0.6,
+            );
+            _dummy.rotation.set(elapsed * 0.8 + i, elapsed * 1.1, 0);
+            _dummy.scale.set(
+              0.65 + u * 1.15,
+              Math.max(0.05, rise * (0.95 + sp.maxHeight * 0.42)),
+              1.15 + u * 1.55,
+            );
             _dummy.updateMatrix();
             sprayInst.setMatrixAt(i, _dummy.matrix);
-            continue;
           }
-          // Sharp splash burst on the first 45% of each wave impact cycle, quiet trough afterwards
-          const t = (sp.phase + elapsed * sp.rate) % 1;
-          if (t > 0.48) {
-            _dummy.position.set(0, -40, sz);
-            _dummy.scale.set(0.001, 0.001, 0.001);
-            _dummy.updateMatrix();
-            sprayInst.setMatrixAt(i, _dummy.matrix);
-            continue;
-          }
-          const u = t / 0.48;
-          const rise = Math.sin(u * Math.PI);
-          const roadX = getRoadCenterX(sz);
-          _dummy.position.set(
-            roadX + sp.xOff - u * 1.1,
-            0.08 + rise * sp.maxHeight,
-            sz + Math.sin(elapsed * 2 + i) * 0.6,
-          );
-          _dummy.rotation.set(elapsed * 0.8 + i, elapsed * 1.1, 0);
-          _dummy.scale.set(
-            0.65 + u * 1.15,
-            Math.max(0.05, rise * (0.95 + sp.maxHeight * 0.42)),
-            1.15 + u * 1.55,
-          );
-          _dummy.updateMatrix();
-          sprayInst.setMatrixAt(i, _dummy.matrix);
+          sprayInst.instanceMatrix.needsUpdate = true;
         }
-        sprayInst.instanceMatrix.needsUpdate = true;
       }
 
       const boatCullDist = isMobileDevice ? 190 : 360;
@@ -6814,7 +6825,8 @@ export const GameScene3D: React.FC<GameScene3DProps> = ({
           sim.traffic.splice(i, 1);
         }
       }
-      if (mode === 'police_patrol') {
+      if (mode === 'police_patrol' && foundViolatorClose !== lastCanStopViolator) {
+        lastCanStopViolator = foundViolatorClose;
         setCanStopViolator(foundViolatorClose);
       }
 
@@ -6857,7 +6869,7 @@ export const GameScene3D: React.FC<GameScene3DProps> = ({
       districtEnv?.update(dt, elapsed, sim.z);
 
       sim.hudAccum += dt;
-      if (sim.hudAccum >= (isMobileDevice ? 0.16 : 0.08)) {
+      if (sim.hudAccum >= perf.hudUpdateIntervalSec) {
         sim.hudAccum = 0;
         syncHud();
       }
@@ -7077,9 +7089,39 @@ export const GameScene3D: React.FC<GameScene3DProps> = ({
       activeMirrorRig.group.visible = true;
     };
 
+    // Dynamic Resolution Scaling (DRS) + Background Tab/App Auto-Pause for old phones
+    let drsSampleCount = 0;
+    let drsAccumDt = 0;
+    let tabHidden = typeof document !== 'undefined' && document.hidden;
+
     const tick = () => {
       if (disposed) return;
-      const dt = Math.min(0.05, clock.getDelta());
+      if (tabHidden) {
+        frameId = 0;
+        return;
+      }
+      const rawDt = clock.getDelta();
+      const dt = Math.min(0.05, rawDt);
+
+      // Adaptive Dynamic Resolution Scaling on mobile/weak GPUs: smoothly lower pixelRatio if FPS dips below ~24fps
+      if (!isSoftwareGl && (isMobileDevice || perf.tier !== 'high') && gameStateRef.current === 'PLAYING') {
+        drsSampleCount += 1;
+        drsAccumDt += Math.min(0.12, rawDt);
+        if (drsSampleCount >= 45) {
+          const avgDt = drsAccumDt / drsSampleCount;
+          drsSampleCount = 0;
+          drsAccumDt = 0;
+          const maxRatio = Math.min(window.devicePixelRatio || 1, perf.pixelRatioCap);
+          if (avgDt > 0.042 && currentPixelRatio > perf.minDynamicPixelRatio) {
+            currentPixelRatio = Math.max(perf.minDynamicPixelRatio, +(currentPixelRatio - 0.08).toFixed(2));
+            renderer.setPixelRatio(currentPixelRatio);
+          } else if (avgDt < 0.022 && currentPixelRatio < maxRatio) {
+            currentPixelRatio = Math.min(maxRatio, +(currentPixelRatio + 0.04).toFixed(2));
+            renderer.setPixelRatio(currentPixelRatio);
+          }
+        }
+      }
+
       stepSimulation(dt);
       updateCamera(dt);
       renderLiveMirror();
@@ -7092,10 +7134,24 @@ export const GameScene3D: React.FC<GameScene3DProps> = ({
       }
     };
 
+    const handleVisibilityChange = () => {
+      tabHidden = document.hidden;
+      if (tabHidden) {
+        cancelAnimationFrame(frameId);
+        clearTimeout(frameId);
+        frameId = 0;
+        soundFX.stopEngineLoop();
+      } else if (!disposed && frameId === 0) {
+        clock.getDelta();
+        frameId = requestAnimationFrame(tick);
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+
     if (isSoftwareGl) {
       renderer.render(scene, camera);
       afterDraw(tick);
-    } else {
+    } else if (!tabHidden) {
       frameId = requestAnimationFrame(tick);
     }
 
@@ -7103,6 +7159,7 @@ export const GameScene3D: React.FC<GameScene3DProps> = ({
       disposed = true;
       cancelAnimationFrame(frameId);
       clearTimeout(frameId);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
       soundFX.stopSeaAmbience();
       soundFX.stopEngineLoop();
       if (orientResizeTimer !== null) window.clearTimeout(orientResizeTimer);
@@ -7114,6 +7171,8 @@ export const GameScene3D: React.FC<GameScene3DProps> = ({
       renderer.domElement.removeEventListener('webglcontextrestored', onContextRestored);
 
       disposeObject3D(scene);
+      sharedViolatorGeo.dispose();
+      sharedViolatorMat.dispose();
       districtEnv?.dispose();
       treeBundle.dispose();
       modelFactory.dispose();
@@ -7130,6 +7189,7 @@ export const GameScene3D: React.FC<GameScene3DProps> = ({
       facadeTextures.forEach((t) => t.dispose());
       windowGlowTextures.forEach((t) => t.dispose());
       extraTexturesToDispose.forEach((t) => t.dispose());
+      setTextureResolutionScale(1);
       renderer.dispose();
       if (container.contains(renderer.domElement)) {
         container.removeChild(renderer.domElement);
@@ -7141,6 +7201,7 @@ export const GameScene3D: React.FC<GameScene3DProps> = ({
     playerVehicleKind,
     riderStyle,
     atmosphere,
+    controlSettings.graphicsMode,
     progress.taxiLevel,
     progress.selectedDistrictId,
     progress.selectedMotoId,

@@ -1,10 +1,29 @@
 import * as THREE from 'three';
 
-export function createRoadTexture(maxAnisotropy: number, repeatY = 1): THREE.CanvasTexture {
+let _textureResolutionScale = 1;
+
+export function setTextureResolutionScale(scale: number): void {
+  _textureResolutionScale = Math.max(0.4, Math.min(1, scale));
+}
+
+function createScaledCanvas(
+  logicalW: number,
+  logicalH: number,
+  minScale = 0.4,
+): { canvas: HTMLCanvasElement; ctx: CanvasRenderingContext2D } {
+  const s = Math.max(minScale, _textureResolutionScale);
   const canvas = document.createElement('canvas');
-  canvas.width = 512;
-  canvas.height = 512;
+  canvas.width = Math.max(64, Math.round(logicalW * s));
+  canvas.height = Math.max(64, Math.round(logicalH * s));
   const ctx = canvas.getContext('2d')!;
+  if (canvas.width !== logicalW || canvas.height !== logicalH) {
+    ctx.scale(canvas.width / logicalW, canvas.height / logicalH);
+  }
+  return { canvas, ctx };
+}
+
+export function createRoadTexture(maxAnisotropy: number, repeatY = 1): THREE.CanvasTexture {
+  const { canvas, ctx } = createScaledCanvas(512, 512, 0.5);
 
   // Pure flat solid black asphalt (#000000) — zero blue, zero grey wash, zero glare
   ctx.fillStyle = '#000000';
@@ -71,10 +90,7 @@ export function createYellowBlackCurbTexture(maxAnisotropy: number): THREE.Canva
 }
 
 export function createCornichePromenadeTexture(maxAnisotropy: number): THREE.CanvasTexture {
-  const canvas = document.createElement('canvas');
-  canvas.width = 512;
-  canvas.height = 512;
-  const ctx = canvas.getContext('2d')!;
+  const { canvas, ctx } = createScaledCanvas(512, 512, 0.5);
 
   // Pure solid black (#000000) right sidewalk with crisp white (#FFFFFF) outer border edge
   ctx.fillStyle = '#000000';
@@ -130,10 +146,7 @@ export function createCrosswalkTexture(maxAnisotropy: number): THREE.CanvasTextu
 }
 
 export function createSeaTexture(maxAnisotropy: number): THREE.CanvasTexture {
-  const canvas = document.createElement('canvas');
-  canvas.width = 512;
-  canvas.height = 512;
-  const ctx = canvas.getContext('2d')!;
+  const { canvas, ctx } = createScaledCanvas(512, 512, 0.5);
 
   // Rich vivid Mediterranean blue base
   const baseGrad = ctx.createLinearGradient(0, 0, 512, 0);
@@ -195,10 +208,7 @@ export function createSeaTexture(maxAnisotropy: number): THREE.CanvasTexture {
 }
 
 export function createShoreFoamTexture(maxAnisotropy: number): THREE.CanvasTexture {
-  const canvas = document.createElement('canvas');
-  canvas.width = 256;
-  canvas.height = 512;
-  const ctx = canvas.getContext('2d')!;
+  const { canvas, ctx } = createScaledCanvas(256, 512, 0.5);
   ctx.clearRect(0, 0, 256, 512);
 
   // Turquoise shallow surf glow near seawall (x = 0 -> shore, x = 256 -> open sea)
@@ -258,10 +268,7 @@ export function createAlexBuildingFacadeTexture(
   styleVariant: number,
   maxAnisotropy: number,
 ): THREE.CanvasTexture {
-  const canvas = document.createElement('canvas');
-  canvas.width = 512;
-  canvas.height = 512;
-  const ctx = canvas.getContext('2d')!;
+  const { canvas, ctx } = createScaledCanvas(512, 512, 0.5);
 
   ctx.fillStyle = baseColor;
   ctx.fillRect(0, 0, 512, 512);
@@ -334,10 +341,7 @@ export function createAlexBuildingWindowGlowTexture(
   styleVariant: number,
   maxAnisotropy: number,
 ): THREE.CanvasTexture {
-  const canvas = document.createElement('canvas');
-  canvas.width = 512;
-  canvas.height = 512;
-  const ctx = canvas.getContext('2d')!;
+  const { canvas, ctx } = createScaledCanvas(512, 512, 0.5);
 
   // Pure black background so ONLY apartment windows illuminate via emissiveMap
   ctx.fillStyle = '#000000';
