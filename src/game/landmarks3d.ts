@@ -832,7 +832,7 @@ export function buildAllAlexandriaLandmarks(
     for (let i = 0; i < posAttr.count; i++) {
       const localZ = posAttr.getZ(i);
       const worldZ = STANLEY_BRIDGE_Z + localZ;
-      posAttr.setY(i, getRoadHeightAt(worldZ) + 0.06);
+      posAttr.setY(i, getRoadHeightAt(worldZ) + 0.07);
     }
     deckGeo.computeVertexNormals();
 
@@ -842,6 +842,11 @@ export function buildAllAlexandriaLandmarks(
       new THREE.MeshBasicMaterial({
         map: bridgeRoadTex,
         fog: false,
+        envMap: null,
+        reflectivity: 0,
+        polygonOffset: true,
+        polygonOffsetFactor: -1,
+        polygonOffsetUnits: -1,
       }),
     );
     bridgeGroup.add(deckMesh);

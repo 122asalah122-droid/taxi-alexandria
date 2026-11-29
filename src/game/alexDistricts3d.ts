@@ -448,15 +448,17 @@ export function buildAlexDistrictEnvironment(
     const aqGroundMat = new THREE.MeshBasicMaterial({
       color: 0x000000,
       fog: false,
+      envMap: null,
+      reflectivity: 0,
     });
     const aqGroundNorth = new THREE.Mesh(new THREE.PlaneGeometry(820, 5400), aqGroundMat);
     aqGroundNorth.rotation.x = -Math.PI / 2;
-    aqGroundNorth.position.set(0, -0.09, -2480);
+    aqGroundNorth.position.set(0, -0.15, -2480);
     group.add(aqGroundNorth);
 
     const aqGroundLeftSouth = new THREE.Mesh(new THREE.PlaneGeometry(460, 2700), aqGroundMat);
     aqGroundLeftSouth.rotation.x = -Math.PI / 2;
-    aqGroundLeftSouth.position.set(-220, -0.09, -6360);
+    aqGroundLeftSouth.position.set(-220, -0.15, -6360);
     group.add(aqGroundLeftSouth);
 
     // Pure-black right sidewalk with crisp white edge along main avenue from Mandara up to Abu Waad branch (z = +120 .. -5060)
@@ -1132,14 +1134,22 @@ export function buildAlexDistrictEnvironment(
     beachRoadTex.colorSpace = THREE.SRGBColorSpace;
     beachRoadTex.anisotropy = maxAnisotropy;
     textures.push(beachRoadTex);
-    const beachRoadMat = new THREE.MeshBasicMaterial({ map: beachRoadTex, fog: false });
+    const beachRoadMat = new THREE.MeshBasicMaterial({
+      map: beachRoadTex,
+      fog: false,
+      envMap: null,
+      reflectivity: 0,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1,
+    });
     const beachBranchRoadGeo = createCurvedRibbonGeometry(
-      9.65,
+      9.85,
       16.75,
       -5060,
       -7320,
       5,
-      () => 0.015,
+      () => 0.05,
       1,
       0.06,
       undefined,
@@ -1827,10 +1837,12 @@ export function buildAlexDistrictEnvironment(
     const urbanGroundMat = new THREE.MeshBasicMaterial({
       color: 0x000000,
       fog: false,
+      envMap: null,
+      reflectivity: 0,
     });
     const urbanGround = new THREE.Mesh(new THREE.PlaneGeometry(780, 8200), urbanGroundMat);
     urbanGround.rotation.x = -Math.PI / 2;
-    urbanGround.position.set(0, -0.09, -3660);
+    urbanGround.position.set(0, -0.15, -3660);
     group.add(urbanGround);
 
     // Dense Right-Side Alexandrian Buildings + Shops mirroring the city boulevard on the +X side across 7.2km!
@@ -2430,10 +2442,12 @@ export function buildAlexDistrictEnvironment(
     const sgGroundMat = new THREE.MeshBasicMaterial({
       color: 0x000000,
       fog: false,
+      envMap: null,
+      reflectivity: 0,
     });
     const sgGround = new THREE.Mesh(new THREE.PlaneGeometry(1100, 9600), sgGroundMat);
     sgGround.rotation.x = -Math.PI / 2;
-    sgGround.position.set(12, -0.09, -4250);
+    sgGround.position.set(12, -0.15, -4250);
     group.add(sgGround);
 
     // 2. Drivable Parallel Side Bypass Street ("الشارع الجانبي الهادئ بعيد عن الزحام")
@@ -2463,14 +2477,19 @@ export function buildAlexDistrictEnvironment(
     const sideRoadMat = new THREE.MeshBasicMaterial({
       map: sideRoadTex,
       fog: false,
+      envMap: null,
+      reflectivity: 0,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1,
     });
     const sideRoadGeo = createCurvedRibbonGeometry(
-      9.65,
+      9.85,
       16.75,
       120,
       -8620,
       5,
-      () => 0.015,
+      () => 0.05,
       1,
       0.06,
       undefined,
@@ -2587,10 +2606,20 @@ export function buildAlexDistrictEnvironment(
     const crossAsphaltMat = new THREE.MeshBasicMaterial({
       color: 0x000000,
       fog: false,
+      envMap: null,
+      reflectivity: 0,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1,
     });
     const crossStripeMat = new THREE.MeshBasicMaterial({
       color: 0xffffff,
       fog: false,
+      envMap: null,
+      reflectivity: 0,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -2,
     });
     const crossRoadGeo = new THREE.PlaneGeometry(118, 12.4);
     crossRoadGeo.rotateX(-Math.PI / 2);
@@ -2622,7 +2651,7 @@ export function buildAlexDistrictEnvironment(
       const rx = getRoadCenterX(cz);
       const yaw = getRoadYawAt(cz);
       const cg = new THREE.Group();
-      cg.position.set(rx, 0.03, cz);
+      cg.position.set(rx, 0.055, cz);
       cg.rotation.y = yaw;
 
       // Cross street stretching deep Left (-X) & Right (+X) into the neighborhood
@@ -3188,10 +3217,12 @@ export function buildAlexDistrictEnvironment(
     const inlandGroundMat = new THREE.MeshBasicMaterial({
       color: 0x000000,
       fog: false,
+      envMap: null,
+      reflectivity: 0,
     });
     const inlandGround = new THREE.Mesh(new THREE.PlaneGeometry(920, 3680), inlandGroundMat);
     inlandGround.rotation.x = -Math.PI / 2;
-    inlandGround.position.set(16, -0.09, -3020);
+    inlandGround.position.set(16, -0.15, -3020);
     group.add(inlandGround);
 
     // C) Grand Opening & Inter-District Connector Gantries (محاور ربط المدينة كلها)
@@ -3392,12 +3423,12 @@ export function buildAlexDistrictEnvironment(
 
     // F) SECTOR 3 LANDMARKS: Sidi Gaber Drivable Side Bypass Street (-2400..-3660) + Sidi Gaber Train Station (-3180)
     const sideRoadGeo = createCurvedRibbonGeometry(
-      9.65,
+      9.85,
       16.75,
       -2380,
       -3660,
       6,
-      () => 0.015,
+      () => 0.05,
       1,
       0.06,
       undefined,
@@ -3425,6 +3456,11 @@ export function buildAlexDistrictEnvironment(
     const sideRoadMat = new THREE.MeshBasicMaterial({
       map: grandSideTex,
       fog: false,
+      envMap: null,
+      reflectivity: 0,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1,
     });
     group.add(new THREE.Mesh(sideRoadGeo, sideRoadMat));
 

@@ -303,7 +303,7 @@ export const MotoGarageScreen: React.FC<MotoGarageScreenProps> = ({
     const renderer = new THREE.WebGLRenderer({
       antialias: perf.antialias,
       stencil: false,
-      precision: perf.tier !== 'high' ? 'mediump' : 'highp',
+      precision: 'highp',
       powerPreference: perf.tier === 'ultra_low' ? 'default' : 'high-performance',
     });
     renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -349,6 +349,8 @@ export const MotoGarageScreen: React.FC<MotoGarageScreenProps> = ({
       new THREE.SphereGeometry(perf.tier === 'ultra_low' ? 160 : 320, 16, 12),
       skyMat,
     );
+    sky.renderOrder = -1000;
+    sky.frustumCulled = false;
     scene.add(sky);
 
     // Scene Lights (natural neutral illumination — zero blue sky tint on sidewalk or asphalt)
@@ -389,6 +391,11 @@ export const MotoGarageScreen: React.FC<MotoGarageScreenProps> = ({
     const sidewalkMat = new THREE.MeshBasicMaterial({
       map: sidewalkTex,
       fog: false,
+      envMap: null,
+      reflectivity: 0,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1,
     });
     const sidewalk = new THREE.Mesh(new THREE.BoxGeometry(7.2, 0.24, 72), sidewalkMat);
     sidewalk.position.set(0, -0.12, 0);
@@ -400,6 +407,8 @@ export const MotoGarageScreen: React.FC<MotoGarageScreenProps> = ({
     const curbMat = new THREE.MeshBasicMaterial({
       map: curbTex,
       fog: false,
+      envMap: null,
+      reflectivity: 0,
     });
     const curb = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.28, 72), curbMat);
     curb.position.set(3.62, -0.1, 0);
@@ -410,6 +419,11 @@ export const MotoGarageScreen: React.FC<MotoGarageScreenProps> = ({
     const roadMat = new THREE.MeshBasicMaterial({
       map: roadTex,
       fog: false,
+      envMap: null,
+      reflectivity: 0,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1,
     });
     const road = new THREE.Mesh(new THREE.PlaneGeometry(18, 86), roadMat);
     road.rotation.x = -Math.PI / 2;

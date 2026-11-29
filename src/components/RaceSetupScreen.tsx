@@ -86,7 +86,7 @@ const CornicheBackdrop3D: React.FC<{
     const renderer = new THREE.WebGLRenderer({
       antialias: perf.antialias,
       stencil: false,
-      precision: 'mediump',
+      precision: 'highp',
       powerPreference: 'default',
     });
     renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -122,6 +122,8 @@ const CornicheBackdrop3D: React.FC<{
 
     const skyMat = createSkyDomeMaterial(atmosphere);
     const sky = new THREE.Mesh(new THREE.SphereGeometry(420, 20, 14), skyMat);
+    sky.renderOrder = -1000;
+    sky.frustumCulled = false;
     scene.add(sky);
 
     const hemi = new THREE.HemisphereLight(
@@ -298,7 +300,7 @@ const VehiclePreview3D: React.FC<{
       antialias: perf.antialias,
       alpha: true,
       stencil: false,
-      precision: perf.tier !== 'high' ? 'mediump' : 'highp',
+      precision: 'highp',
       powerPreference: perf.tier === 'ultra_low' ? 'default' : 'high-performance',
     });
     renderer.outputColorSpace = THREE.SRGBColorSpace;

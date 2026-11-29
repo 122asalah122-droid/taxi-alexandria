@@ -740,6 +740,7 @@ export function createSkyDomeMaterial(atmosphere: 'day' | 'sunset' | 'night'): T
 
   return new THREE.ShaderMaterial({
     side: THREE.BackSide,
+    depthTest: false,
     depthWrite: false,
     fog: false,
     uniforms: {

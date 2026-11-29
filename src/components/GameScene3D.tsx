@@ -735,7 +735,7 @@ export const GameScene3D: React.FC<GameScene3DProps> = ({
       antialias: perf.antialias,
       stencil: false,
       powerPreference: perf.tier === 'ultra_low' ? 'default' : 'high-performance',
-      precision: perf.tier !== 'high' ? 'mediump' : 'highp',
+      precision: 'highp',
     });
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -793,6 +793,8 @@ export const GameScene3D: React.FC<GameScene3DProps> = ({
       ),
       skyMat,
     );
+    skyDome.renderOrder = -1000;
+    skyDome.frustumCulled = false;
     scene.add(skyDome);
 
     // Build subtle neutral PMREM reflection map for glossy vehicles while keeping ground/asphalt/sidewalks completely reflection-free.
@@ -832,7 +834,7 @@ export const GameScene3D: React.FC<GameScene3DProps> = ({
     const camera = new THREE.PerspectiveCamera(
       68,
       width / height,
-      0.18,
+      0.35,
       perf.cameraFar,
     );
     camera.position.set(FORWARD_LANE_XS[1], 1.5, 0.2);
@@ -1050,7 +1052,7 @@ export const GameScene3D: React.FC<GameScene3DProps> = ({
 
     const seaMesh = new THREE.Mesh(seaGeo, seaMat);
     seaMesh.rotation.x = -Math.PI / 2;
-    seaMesh.position.set(0, -0.75, ROUTE_MID_Z);
+    seaMesh.position.set(0, -0.85, ROUTE_MID_Z);
     if (districtHasSea) {
       scene.add(seaMesh);
     }
@@ -1193,17 +1195,22 @@ export const GameScene3D: React.FC<GameScene3DProps> = ({
       5,
       (z) =>
         isUrbanCircuitTrack
-          ? getRoadHeightAt(z) + 0.02
+          ? getRoadHeightAt(z) + 0.05
           : hasStanleyBridge && Math.abs(z - STANLEY_BRIDGE_Z) < 88
             ? -1.5
-            : 0.02,
+            : 0.05,
       1,
       0.065,
     );
-    // Unlit pure flat #000000 black road with crisp #FFFFFF dashed lines & forward arrows (zero sky/sea reflection, zero shine, zero fog tint)
+    // Unlit flat dark asphalt road with crisp #FFFFFF lane markings — zero sky/sea reflection, zero fog tint, polygonOffset to prevent any Z-fighting
     const roadMat = new THREE.MeshBasicMaterial({
       map: roadTex,
       fog: false,
+      envMap: null,
+      reflectivity: 0,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1,
     });
     const roadMesh = new THREE.Mesh(roadGeo, roadMat);
     scene.add(roadMesh);
@@ -1211,6 +1218,8 @@ export const GameScene3D: React.FC<GameScene3DProps> = ({
     const cityGroundMat = new THREE.MeshBasicMaterial({
       color: 0x000000,
       fog: false,
+      envMap: null,
+      reflectivity: 0,
     });
 
     // 3. Pure Black Sidewalks (#000000) with Crisp White Edges (#FFFFFF), Zero Reflection
@@ -1237,20 +1246,28 @@ export const GameScene3D: React.FC<GameScene3DProps> = ({
     const yellowBlackCurbMat = new THREE.MeshBasicMaterial({
       map: yellowBlackCurbTex,
       fog: false,
+      envMap: null,
+      reflectivity: 0,
     });
     const medianGrassMat = new THREE.MeshBasicMaterial({
       color: 0x000000,
       fog: false,
+      envMap: null,
+      reflectivity: 0,
     });
     const corniPromTex = createCornichePromenadeTexture(maxAniso);
     const corniPromMat = new THREE.MeshBasicMaterial({
       map: corniPromTex,
       fog: false,
+      envMap: null,
+      reflectivity: 0,
     });
     const sidewalkTex = createSidewalkTexture(maxAniso);
     const sidewalkMat = new THREE.MeshBasicMaterial({
       map: sidewalkTex,
       fog: false,
+      envMap: null,
+      reflectivity: 0,
     });
 
     const roadSegments = !hasStanleyBridge
@@ -1261,8 +1278,8 @@ export const GameScene3D: React.FC<GameScene3DProps> = ({
         ];
 
     for (const seg of roadSegments) {
-      // City-side ground ribbon on LEFT (-X, South) following the Corniche curves cleanly
-      const cityGroundSegGeo = createCurvedRibbonGeometry(-280, -9.6, seg.zStart, seg.zEnd, 10, () => -0.02, 1, 0.02);
+      // City-side ground ribbon on LEFT (-X, South) strictly outside road edge (-10.0) and well below road elevation (y = -0.12)
+      const cityGroundSegGeo = createCurvedRibbonGeometry(-280, -10.0, seg.zStart, seg.zEnd, 10, () => -0.12, 1, 0.02);
       const cityGroundSegMesh = new THREE.Mesh(cityGroundSegGeo, cityGroundMat);
       cityGroundSegMesh.receiveShadow = true;
 
@@ -1326,7 +1343,7 @@ export const GameScene3D: React.FC<GameScene3DProps> = ({
         seg.zStart,
         seg.zEnd,
         5,
-        (z, isLeft) => (isUTurnGap(z) ? -0.06 : isLeft ? 0.03 : 0.34),
+        (z, isLeft) => (isUTurnGap(z) ? -0.12 : isLeft ? 0.05 : 0.34),
         0.4,
         0.34,
       );
@@ -1336,7 +1353,7 @@ export const GameScene3D: React.FC<GameScene3DProps> = ({
         seg.zStart,
         seg.zEnd,
         5,
-        (z) => (isUTurnGap(z) ? -0.06 : 0.34),
+        (z) => (isUTurnGap(z) ? -0.12 : 0.34),
         0.4,
         0.34,
       );
@@ -1346,7 +1363,7 @@ export const GameScene3D: React.FC<GameScene3DProps> = ({
         seg.zStart,
         seg.zEnd,
         5,
-        (z) => (isUTurnGap(z) ? -0.06 : 0.34),
+        (z) => (isUTurnGap(z) ? -0.12 : 0.34),
         0.4,
         0.34,
       );
@@ -1356,7 +1373,7 @@ export const GameScene3D: React.FC<GameScene3DProps> = ({
         seg.zStart,
         seg.zEnd,
         5,
-        (z, isLeft) => (isUTurnGap(z) ? -0.06 : isLeft ? 0.34 : 0.03),
+        (z, isLeft) => (isUTurnGap(z) ? -0.12 : isLeft ? 0.34 : 0.05),
         0.4,
         0.34,
       );
@@ -1366,7 +1383,7 @@ export const GameScene3D: React.FC<GameScene3DProps> = ({
         seg.zStart,
         seg.zEnd,
         5,
-        (z) => (isUTurnGap(z) ? -0.06 : 0.35),
+        (z) => (isUTurnGap(z) ? -0.12 : 0.35),
         1,
         0.1,
       );
@@ -1613,6 +1630,8 @@ export const GameScene3D: React.FC<GameScene3DProps> = ({
       const uturnPadMat = new THREE.MeshBasicMaterial({
         map: uturnRoadTex,
         fog: false,
+        envMap: null,
+        reflectivity: 0,
         polygonOffset: true,
         polygonOffsetFactor: -2,
         polygonOffsetUnits: -2,
@@ -1642,7 +1661,7 @@ export const GameScene3D: React.FC<GameScene3DProps> = ({
 
         const pad = new THREE.Mesh(new THREE.PlaneGeometry(7.6, 22), uturnPadMat);
         pad.rotation.x = -Math.PI / 2;
-        pad.position.y = 0.04;
+        pad.position.y = 0.065;
         utGroup.add(pad);
 
         // Reflective bollards & dual-sided U-turn signs on both ends of the median gap
@@ -1686,6 +1705,11 @@ export const GameScene3D: React.FC<GameScene3DProps> = ({
         const slipAsphaltMat = new THREE.MeshBasicMaterial({
           color: 0x000000,
           fog: false,
+          envMap: null,
+          reflectivity: 0,
+          polygonOffset: true,
+          polygonOffsetFactor: -1,
+          polygonOffsetUnits: -1,
         });
         const bridgeLampGlobeMat = new THREE.MeshBasicMaterial({
           color: atmosphere === 'night' ? 0xfff0b3 : 0xfef3c7,
@@ -1701,7 +1725,7 @@ export const GameScene3D: React.FC<GameScene3DProps> = ({
           deckZMax,
           deckZMin,
           3,
-          (z) => getRightBridgeHeightAt(z) + 0.04,
+          (z) => getRightBridgeHeightAt(z) + 0.06,
           0.55,
           0.085,
         );
@@ -1950,9 +1974,13 @@ export const GameScene3D: React.FC<GameScene3DProps> = ({
           map: rightTurnArrowTex,
           transparent: true,
           opacity: 0.92,
+          fog: false,
+          envMap: null,
+          reflectivity: 0,
           depthWrite: false,
           polygonOffset: true,
           polygonOffsetFactor: -2,
+          polygonOffsetUnits: -2,
         });
 
         const signEmissiveIntensity = atmosphere === 'night' ? 0.95 : 0.34;
@@ -2022,7 +2050,7 @@ export const GameScene3D: React.FC<GameScene3DProps> = ({
           turnEndZ + 6,
           turnStartZ - 8,
           4,
-          () => 0.035,
+          () => 0.055,
           0.6,
           0.08,
         );
@@ -2035,7 +2063,7 @@ export const GameScene3D: React.FC<GameScene3DProps> = ({
 
         const branchRoad = new THREE.Mesh(new THREE.PlaneGeometry(78, 24), slipAsphaltMat);
         branchRoad.rotation.x = -Math.PI / 2;
-        branchRoad.position.set(39, 0.04, 0);
+        branchRoad.position.set(39, 0.055, 0);
         branchRoad.receiveShadow = !lowSpecOrMobile;
         turnGrp.add(branchRoad);
 
@@ -2051,11 +2079,19 @@ export const GameScene3D: React.FC<GameScene3DProps> = ({
         southWalk.position.set(41, 0.14, 14.7);
         turnGrp.add(northWalk, southWalk);
 
-        const dashMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+        const dashMat = new THREE.MeshBasicMaterial({
+          color: 0xffffff,
+          fog: false,
+          envMap: null,
+          reflectivity: 0,
+          polygonOffset: true,
+          polygonOffsetFactor: -2,
+          polygonOffsetUnits: -2,
+        });
         for (let dx = 10; dx <= 72; dx += 8) {
           const dash = new THREE.Mesh(new THREE.PlaneGeometry(4.2, 0.32), dashMat);
           dash.rotation.x = -Math.PI / 2;
-          dash.position.set(dx, 0.06, 0);
+          dash.position.set(dx, 0.072, 0);
           turnGrp.add(dash);
         }
 
@@ -2063,7 +2099,7 @@ export const GameScene3D: React.FC<GameScene3DProps> = ({
         for (const az of [18, 4, -8]) {
           const arrowMesh = new THREE.Mesh(new THREE.PlaneGeometry(4.4, 4.4), rightTurnArrowMat);
           arrowMesh.rotation.x = -Math.PI / 2;
-          arrowMesh.position.set(-4.2, 0.07, az);
+          arrowMesh.position.set(-4.2, 0.078, az);
           turnGrp.add(arrowMesh);
         }
 
@@ -3108,7 +3144,13 @@ export const GameScene3D: React.FC<GameScene3DProps> = ({
     const crosswalkMat = new THREE.MeshBasicMaterial({
       map: crosswalkTex,
       transparent: true,
+      fog: false,
+      envMap: null,
+      reflectivity: 0,
       depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -2,
     });
     const crosswalkGeo = new THREE.PlaneGeometry(19.6, 5.4);
     crosswalkGeo.rotateX(-Math.PI / 2);
@@ -3131,7 +3173,7 @@ export const GameScene3D: React.FC<GameScene3DProps> = ({
       const yaw = getRoadYawAt(sz);
 
       const cw = new THREE.Mesh(crosswalkGeo, crosswalkMat);
-      cw.position.set(roadX, 0.04, sz);
+      cw.position.set(roadX, getRoadHeightAt(sz) + 0.068, sz);
       cw.rotation.y = yaw;
       scene.add(cw);
 
@@ -3468,13 +3510,13 @@ export const GameScene3D: React.FC<GameScene3DProps> = ({
           const w = isDualHeadlightVehicle ? 9.8 : 7.0;
           const len = 36;
           headlightBeamMesh.scale.set(w, 1, len);
-          headlightBeamMesh.position.set(0, 0.09, -(isDualHeadlightVehicle ? 2.2 : 1.15) - len * 0.5);
+          headlightBeamMesh.position.set(0, 0.11, -(isDualHeadlightVehicle ? 2.2 : 1.15) - len * 0.5);
           headlightBeamMat.opacity = isNightNow ? 0.76 : isSunsetNow ? 0.42 : 0.22;
         } else if (hlMode === 'high') {
           const w = isDualHeadlightVehicle ? 14.2 : 11.0;
           const len = 66;
           headlightBeamMesh.scale.set(w, 1, len);
-          headlightBeamMesh.position.set(0, 0.09, -(isDualHeadlightVehicle ? 2.2 : 1.15) - len * 0.5);
+          headlightBeamMesh.position.set(0, 0.11, -(isDualHeadlightVehicle ? 2.2 : 1.15) - len * 0.5);
           headlightBeamMat.opacity = isNightNow ? 0.96 : isSunsetNow ? 0.62 : 0.34;
         }
       }
