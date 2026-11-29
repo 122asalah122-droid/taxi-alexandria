@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { createCurvedRibbonGeometry } from './terrain';
+import { createCornichePromenadeTexture } from './textures3d';
 import { AlexDistrictId, AtmosphereMode } from './types';
 
 export interface AlexDistrictEnvironment {
@@ -1157,7 +1158,15 @@ export function buildAlexDistrictEnvironment(
     );
     group.add(new THREE.Mesh(beachBranchRoadGeo, beachRoadMat));
 
-    // Beachside Boardwalk Sidewalk (x = +16.85 .. +21.6, z = -5060 .. -7320)
+    // Beachside Boardwalk Sidewalk in classic Yellow & Black (x = +16.85 .. +21.6, z = -5060 .. -7320)
+    const beachPromTex = createCornichePromenadeTexture(maxAnisotropy);
+    textures.push(beachPromTex);
+    const beachPromMat = new THREE.MeshBasicMaterial({
+      map: beachPromTex,
+      fog: false,
+      envMap: null,
+      reflectivity: 0,
+    });
     const beachWalkGeo = createCurvedRibbonGeometry(
       16.85,
       21.6,
@@ -1165,12 +1174,12 @@ export function buildAlexDistrictEnvironment(
       -7320,
       5,
       () => 0.24,
-      2,
-      0.22,
+      1,
+      0.26,
       undefined,
       'abu_qir',
     );
-    group.add(new THREE.Mesh(beachWalkGeo, aqSidewalkMat));
+    group.add(new THREE.Mesh(beachWalkGeo, beachPromMat));
 
     // Yellow reflective divider studs with wide open access ramps between main avenue & Beach Branch Street
     const awStudMat = new THREE.MeshStandardMaterial({

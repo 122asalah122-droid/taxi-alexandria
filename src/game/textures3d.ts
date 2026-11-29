@@ -77,9 +77,16 @@ export function createYellowBlackCurbTexture(maxAnisotropy: number): THREE.Canva
   canvas.height = 512;
   const ctx = canvas.getContext('2d')!;
 
-  // Crisp pure white (#FFFFFF) sidewalk curb edge framing the black sidewalks
-  ctx.fillStyle = '#FFFFFF';
+  // Classic Alexandria alternating Yellow (#FFD400) & Black (#0E0E0E) painted sidewalk curb blocks
+  ctx.fillStyle = '#0E0E0E';
   ctx.fillRect(0, 0, 128, 512);
+  ctx.fillStyle = '#FFD400';
+  ctx.fillRect(0, 0, 128, 256);
+
+  // Subtle dark stone block seam lines for crisp definition
+  ctx.fillStyle = '#050505';
+  ctx.fillRect(0, 252, 128, 8);
+  ctx.fillRect(0, 504, 128, 8);
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
@@ -92,12 +99,44 @@ export function createYellowBlackCurbTexture(maxAnisotropy: number): THREE.Canva
 export function createCornichePromenadeTexture(maxAnisotropy: number): THREE.CanvasTexture {
   const { canvas, ctx } = createScaledCanvas(512, 512, 0.5);
 
-  // Pure solid black (#000000) right sidewalk with crisp white (#FFFFFF) outer border edge
-  ctx.fillStyle = '#000000';
+  // Classic Alexandria Seaside Corniche Sidewalk: Deep Black surface framed by bold Yellow & Black stripes
+  ctx.fillStyle = '#101010';
   ctx.fillRect(0, 0, 512, 512);
-  ctx.fillStyle = '#FFFFFF';
-  ctx.fillRect(0, 0, 26, 512);
-  ctx.fillRect(486, 0, 26, 512);
+
+  // Subtle dark paving stone joints along the walkway center
+  ctx.strokeStyle = '#242424';
+  ctx.lineWidth = 3;
+  for (let y = 0; y <= 512; y += 64) {
+    ctx.beginPath();
+    ctx.moveTo(86, y);
+    ctx.lineTo(442, y);
+    ctx.stroke();
+  }
+  for (const gx of [176, 264, 352]) {
+    ctx.beginPath();
+    ctx.moveTo(gx, 0);
+    ctx.lineTo(gx, 512);
+    ctx.stroke();
+  }
+
+  // Bold alternating Yellow (#FFD400) & Black (#0E0E0E) striped sidewalk border on the road-facing side (left edge of ribbon)
+  for (let y = 0; y < 512; y += 128) {
+    ctx.fillStyle = '#FFD400';
+    ctx.fillRect(0, y, 86, 64);
+    ctx.fillStyle = '#0B0B0B';
+    ctx.fillRect(0, y + 64, 86, 64);
+
+    // Matching Yellow & Black striped trim along the sea-wall side (right edge of ribbon)
+    ctx.fillStyle = '#FFD400';
+    ctx.fillRect(442, y, 70, 64);
+    ctx.fillStyle = '#0B0B0B';
+    ctx.fillRect(442, y + 64, 70, 64);
+  }
+
+  // Crisp narrow yellow guideline framing the inner black walkway
+  ctx.fillStyle = '#FACC15';
+  ctx.fillRect(86, 0, 6, 512);
+  ctx.fillRect(436, 0, 6, 512);
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
