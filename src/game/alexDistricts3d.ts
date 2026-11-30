@@ -1138,6 +1138,7 @@ export function buildAlexDistrictEnvironment(
     const beachRoadMat = new THREE.MeshBasicMaterial({
       map: beachRoadTex,
       fog: false,
+      toneMapped: false,
       envMap: null,
       reflectivity: 0,
       polygonOffset: true,
@@ -1164,6 +1165,7 @@ export function buildAlexDistrictEnvironment(
     const beachPromMat = new THREE.MeshBasicMaterial({
       map: beachPromTex,
       fog: false,
+      toneMapped: false,
       envMap: null,
       reflectivity: 0,
     });
@@ -2486,6 +2488,7 @@ export function buildAlexDistrictEnvironment(
     const sideRoadMat = new THREE.MeshBasicMaterial({
       map: sideRoadTex,
       fog: false,
+      toneMapped: false,
       envMap: null,
       reflectivity: 0,
       polygonOffset: true,
@@ -2512,10 +2515,10 @@ export function buildAlexDistrictEnvironment(
     rightSidewalkCanvas.width = 128;
     rightSidewalkCanvas.height = 128;
     const rswCtx = rightSidewalkCanvas.getContext('2d')!;
-    rswCtx.fillStyle = '#000000';
+    rswCtx.fillStyle = '#050608';
     rswCtx.fillRect(0, 0, 128, 128);
     rswCtx.fillStyle = '#FFFFFF';
-    rswCtx.fillRect(0, 0, 12, 128);
+    rswCtx.fillRect(0, 0, 14, 128);
     const rightSidewalkTex = new THREE.CanvasTexture(rightSidewalkCanvas);
     rightSidewalkTex.colorSpace = THREE.SRGBColorSpace;
     rightSidewalkTex.wrapS = THREE.RepeatWrapping;
@@ -2524,6 +2527,7 @@ export function buildAlexDistrictEnvironment(
     const rightSidewalkMat = new THREE.MeshBasicMaterial({
       map: rightSidewalkTex,
       fog: false,
+      toneMapped: false,
     });
     const rightWalkGeo = createCurvedRibbonGeometry(
       16.85,
@@ -2613,8 +2617,9 @@ export function buildAlexDistrictEnvironment(
       -460, -960, -1680, -2420, -3100, -3780, -4500, -5220, -5920, -6620, -7320, -8020,
     ];
     const crossAsphaltMat = new THREE.MeshBasicMaterial({
-      color: 0x000000,
+      color: 0x050608,
       fog: false,
+      toneMapped: false,
       envMap: null,
       reflectivity: 0,
       polygonOffset: true,
@@ -2624,6 +2629,7 @@ export function buildAlexDistrictEnvironment(
     const crossStripeMat = new THREE.MeshBasicMaterial({
       color: 0xffffff,
       fog: false,
+      toneMapped: false,
       envMap: null,
       reflectivity: 0,
       polygonOffset: true,
@@ -3465,6 +3471,7 @@ export function buildAlexDistrictEnvironment(
     const sideRoadMat = new THREE.MeshBasicMaterial({
       map: grandSideTex,
       fog: false,
+      toneMapped: false,
       envMap: null,
       reflectivity: 0,
       polygonOffset: true,

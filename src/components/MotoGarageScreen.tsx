@@ -391,6 +391,7 @@ export const MotoGarageScreen: React.FC<MotoGarageScreenProps> = ({
     const sidewalkMat = new THREE.MeshBasicMaterial({
       map: sidewalkTex,
       fog: false,
+      toneMapped: false,
       envMap: null,
       reflectivity: 0,
       polygonOffset: true,
@@ -401,12 +402,13 @@ export const MotoGarageScreen: React.FC<MotoGarageScreenProps> = ({
     sidewalk.position.set(0, -0.12, 0);
     envGroup.add(sidewalk);
 
-    // 2. Crisp Pure White Curb Edge facing the Corniche Road (Right side: +X)
+    // 2. Crisp Yellow-Black Curb Edge facing the Corniche Road (Right side: +X)
     const curbTex = createYellowBlackCurbTexture(maxAniso);
     curbTex.repeat.set(1, 24);
     const curbMat = new THREE.MeshBasicMaterial({
       map: curbTex,
       fog: false,
+      toneMapped: false,
       envMap: null,
       reflectivity: 0,
     });
@@ -414,11 +416,12 @@ export const MotoGarageScreen: React.FC<MotoGarageScreenProps> = ({
     curb.position.set(3.62, -0.1, 0);
     envGroup.add(curb);
 
-    // 3. Solid Black Corniche Asphalt Road (#000000) with Pure White Dashed Lines & Forward Arrows (+X)
+    // 3. Crisp Deep Black Corniche Asphalt Road with Pure White Dashed Lines & Forward Arrows (+X)
     const roadTex = createRoadTexture(maxAniso, 12);
     const roadMat = new THREE.MeshBasicMaterial({
       map: roadTex,
       fog: false,
+      toneMapped: false,
       envMap: null,
       reflectivity: 0,
       polygonOffset: true,

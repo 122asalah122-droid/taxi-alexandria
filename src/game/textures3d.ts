@@ -23,39 +23,42 @@ function createScaledCanvas(
 }
 
 export function createRoadTexture(maxAnisotropy: number, repeatY = 1): THREE.CanvasTexture {
-  const { canvas, ctx } = createScaledCanvas(512, 512, 0.5);
+  // Always keep full 512x512 crisp resolution on the main road texture (single shared texture) so white stripes never blur or fade
+  const canvas = document.createElement('canvas');
+  canvas.width = 512;
+  canvas.height = 512;
+  const ctx = canvas.getContext('2d')!;
 
-  // Pure flat solid black asphalt (#000000) — zero blue, zero grey wash, zero glare
-  ctx.fillStyle = '#000000';
+  // Rich deep jet-black asphalt (#050608) — crisp, saturated, zero grey wash or haze
+  ctx.fillStyle = '#050608';
   ctx.fillRect(0, 0, 512, 512);
 
-  // Crisp pure white (#FFFFFF) outer road edge lines
+  // Bold pure white (#FFFFFF) outer road edge lines
   ctx.fillStyle = '#FFFFFF';
-  ctx.fillRect(6, 0, 10, 512);
-  ctx.fillRect(496, 0, 10, 512);
+  ctx.fillRect(4, 0, 14, 512);
+  ctx.fillRect(494, 0, 14, 512);
 
-  // Crisp pure white (#FFFFFF) dashed center & traffic lane divider lines
+  // Bold crisp pure white (#FFFFFF) dashed center & traffic lane divider lines
   ctx.fillStyle = '#FFFFFF';
   for (const lx of [111, 224, 332, 428]) {
-    const lw = lx === 224 ? 12 : 9;
-    for (let y = 16; y < 512; y += 128) {
-      ctx.fillRect(lx - lw * 0.5, y, lw, 74);
+    const lw = lx === 224 ? 16 : 12;
+    for (let y = 14; y < 512; y += 128) {
+      ctx.fillRect(lx - lw * 0.5, y, lw, 80);
     }
   }
 
-  // Big bold pure white (#FFFFFF) forward arrow pointing straight ahead (Montaza Palace -> Bahary)
+  // Big bold pure white (#FFFFFF) forward arrows pointing straight ahead (Montaza Palace -> Bahary)
   // On 3D road ribbon (flipY = true), upward on canvas (-Y) maps directly forward (-Z toward Bahary)
   const drawForwardArrow = (cx: number) => {
     ctx.fillStyle = '#FFFFFF';
-    // Large sharp triangular arrowhead
     ctx.beginPath();
-    ctx.moveTo(cx, 62);
-    ctx.lineTo(cx + 38, 178);
-    ctx.lineTo(cx + 15, 178);
-    ctx.lineTo(cx + 15, 366);
-    ctx.lineTo(cx - 15, 366);
-    ctx.lineTo(cx - 15, 178);
-    ctx.lineTo(cx - 38, 178);
+    ctx.moveTo(cx, 58);
+    ctx.lineTo(cx + 40, 178);
+    ctx.lineTo(cx + 16, 178);
+    ctx.lineTo(cx + 16, 370);
+    ctx.lineTo(cx - 16, 370);
+    ctx.lineTo(cx - 16, 178);
+    ctx.lineTo(cx - 40, 178);
     ctx.closePath();
     ctx.fill();
   };
@@ -67,7 +70,9 @@ export function createRoadTexture(maxAnisotropy: number, repeatY = 1): THREE.Can
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
   tex.repeat.set(1, repeatY);
-  tex.anisotropy = maxAnisotropy;
+  tex.anisotropy = Math.min(8, Math.max(4, maxAnisotropy));
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.magFilter = THREE.LinearFilter;
   return tex;
 }
 
@@ -77,14 +82,14 @@ export function createYellowBlackCurbTexture(maxAnisotropy: number): THREE.Canva
   canvas.height = 512;
   const ctx = canvas.getContext('2d')!;
 
-  // Classic Alexandria alternating Yellow (#FFD400) & Black (#0E0E0E) painted sidewalk curb blocks
-  ctx.fillStyle = '#0E0E0E';
+  // Classic Alexandria alternating vivid Yellow (#FFD400) & deep Black (#080808) painted sidewalk curb blocks
+  ctx.fillStyle = '#080808';
   ctx.fillRect(0, 0, 128, 512);
   ctx.fillStyle = '#FFD400';
   ctx.fillRect(0, 0, 128, 256);
 
-  // Subtle dark stone block seam lines for crisp definition
-  ctx.fillStyle = '#050505';
+  // Crisp dark stone block seam lines
+  ctx.fillStyle = '#000000';
   ctx.fillRect(0, 252, 128, 8);
   ctx.fillRect(0, 504, 128, 8);
 
@@ -92,19 +97,22 @@ export function createYellowBlackCurbTexture(maxAnisotropy: number): THREE.Canva
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
-  tex.anisotropy = maxAnisotropy;
+  tex.anisotropy = Math.min(8, Math.max(4, maxAnisotropy));
   return tex;
 }
 
 export function createCornichePromenadeTexture(maxAnisotropy: number): THREE.CanvasTexture {
-  const { canvas, ctx } = createScaledCanvas(512, 512, 0.5);
+  const canvas = document.createElement('canvas');
+  canvas.width = 512;
+  canvas.height = 512;
+  const ctx = canvas.getContext('2d')!;
 
   // Classic Alexandria Seaside Corniche Sidewalk: Deep Black surface framed by bold Yellow & Black stripes
-  ctx.fillStyle = '#101010';
+  ctx.fillStyle = '#080808';
   ctx.fillRect(0, 0, 512, 512);
 
   // Subtle dark paving stone joints along the walkway center
-  ctx.strokeStyle = '#242424';
+  ctx.strokeStyle = '#1E1E1E';
   ctx.lineWidth = 3;
   for (let y = 0; y <= 512; y += 64) {
     ctx.beginPath();
@@ -119,22 +127,22 @@ export function createCornichePromenadeTexture(maxAnisotropy: number): THREE.Can
     ctx.stroke();
   }
 
-  // Bold alternating Yellow (#FFD400) & Black (#0E0E0E) striped sidewalk border on the road-facing side (left edge of ribbon)
+  // Bold alternating Yellow (#FFD400) & Black (#060606) striped sidewalk border on the road-facing side
   for (let y = 0; y < 512; y += 128) {
     ctx.fillStyle = '#FFD400';
     ctx.fillRect(0, y, 86, 64);
-    ctx.fillStyle = '#0B0B0B';
+    ctx.fillStyle = '#060606';
     ctx.fillRect(0, y + 64, 86, 64);
 
-    // Matching Yellow & Black striped trim along the sea-wall side (right edge of ribbon)
+    // Matching Yellow & Black striped trim along the sea-wall side
     ctx.fillStyle = '#FFD400';
     ctx.fillRect(442, y, 70, 64);
-    ctx.fillStyle = '#0B0B0B';
+    ctx.fillStyle = '#060606';
     ctx.fillRect(442, y + 64, 70, 64);
   }
 
   // Crisp narrow yellow guideline framing the inner black walkway
-  ctx.fillStyle = '#FACC15';
+  ctx.fillStyle = '#FFD400';
   ctx.fillRect(86, 0, 6, 512);
   ctx.fillRect(436, 0, 6, 512);
 
@@ -142,7 +150,7 @@ export function createCornichePromenadeTexture(maxAnisotropy: number): THREE.Can
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
-  tex.anisotropy = maxAnisotropy;
+  tex.anisotropy = Math.min(8, Math.max(4, maxAnisotropy));
   return tex;
 }
 
@@ -152,17 +160,17 @@ export function createSidewalkTexture(maxAnisotropy: number): THREE.CanvasTextur
   canvas.height = 256;
   const ctx = canvas.getContext('2d')!;
 
-  // Pure solid black (#000000) left sidewalk with crisp white (#FFFFFF) street-side border edge
-  ctx.fillStyle = '#000000';
+  // Rich jet-black (#050608) left sidewalk with bold pure white (#FFFFFF) street-side border edge
+  ctx.fillStyle = '#050608';
   ctx.fillRect(0, 0, 256, 256);
   ctx.fillStyle = '#FFFFFF';
-  ctx.fillRect(236, 0, 20, 256);
+  ctx.fillRect(232, 0, 24, 256);
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
-  tex.anisotropy = maxAnisotropy;
+  tex.anisotropy = Math.min(8, Math.max(4, maxAnisotropy));
   return tex;
 }
 

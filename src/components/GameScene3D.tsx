@@ -1202,10 +1202,11 @@ export const GameScene3D: React.FC<GameScene3DProps> = ({
       1,
       0.065,
     );
-    // Unlit flat dark asphalt road with crisp #FFFFFF lane markings — zero sky/sea reflection, zero fog tint, polygonOffset to prevent any Z-fighting
+    // Unlit rich jet-black asphalt road with blazing #FFFFFF lane markings — toneMapped: false prevents ACES Filmic greying/fading
     const roadMat = new THREE.MeshBasicMaterial({
       map: roadTex,
       fog: false,
+      toneMapped: false,
       envMap: null,
       reflectivity: 0,
       polygonOffset: true,
@@ -1216,13 +1217,14 @@ export const GameScene3D: React.FC<GameScene3DProps> = ({
     scene.add(roadMesh);
 
     const cityGroundMat = new THREE.MeshBasicMaterial({
-      color: 0x000000,
+      color: 0x050608,
       fog: false,
+      toneMapped: false,
       envMap: null,
       reflectivity: 0,
     });
 
-    // 3. Pure Black Sidewalks (#000000) with Crisp White Edges (#FFFFFF), Zero Reflection
+    // 3. Crisp High-Contrast Sidewalks & Yellow-Black Seaside Promenade, Zero Wash/Reflection
     const corniStoneTex = createStoneMasonryTexture('#E4DAC7', '#AFA28A', maxAniso);
     corniStoneTex.repeat.set(1, 1);
     const corniWallMat = new THREE.MeshStandardMaterial({
@@ -1246,12 +1248,14 @@ export const GameScene3D: React.FC<GameScene3DProps> = ({
     const yellowBlackCurbMat = new THREE.MeshBasicMaterial({
       map: yellowBlackCurbTex,
       fog: false,
+      toneMapped: false,
       envMap: null,
       reflectivity: 0,
     });
     const medianGrassMat = new THREE.MeshBasicMaterial({
-      color: 0x000000,
+      color: 0x050608,
       fog: false,
+      toneMapped: false,
       envMap: null,
       reflectivity: 0,
     });
@@ -1259,6 +1263,7 @@ export const GameScene3D: React.FC<GameScene3DProps> = ({
     const corniPromMat = new THREE.MeshBasicMaterial({
       map: corniPromTex,
       fog: false,
+      toneMapped: false,
       envMap: null,
       reflectivity: 0,
     });
@@ -1266,6 +1271,7 @@ export const GameScene3D: React.FC<GameScene3DProps> = ({
     const sidewalkMat = new THREE.MeshBasicMaterial({
       map: sidewalkTex,
       fog: false,
+      toneMapped: false,
       envMap: null,
       reflectivity: 0,
     });
@@ -1630,6 +1636,7 @@ export const GameScene3D: React.FC<GameScene3DProps> = ({
       const uturnPadMat = new THREE.MeshBasicMaterial({
         map: uturnRoadTex,
         fog: false,
+        toneMapped: false,
         envMap: null,
         reflectivity: 0,
         polygonOffset: true,
@@ -1703,8 +1710,9 @@ export const GameScene3D: React.FC<GameScene3DProps> = ({
         });
         const gantrySteelMat = new THREE.MeshStandardMaterial({ color: 0x525252, metalness: 0.5, roughness: 0.45 });
         const slipAsphaltMat = new THREE.MeshBasicMaterial({
-          color: 0x000000,
+          color: 0x050608,
           fog: false,
+          toneMapped: false,
           envMap: null,
           reflectivity: 0,
           polygonOffset: true,
@@ -1973,8 +1981,9 @@ export const GameScene3D: React.FC<GameScene3DProps> = ({
         const rightTurnArrowMat = new THREE.MeshBasicMaterial({
           map: rightTurnArrowTex,
           transparent: true,
-          opacity: 0.92,
+          opacity: 0.96,
           fog: false,
+          toneMapped: false,
           envMap: null,
           reflectivity: 0,
           depthWrite: false,
@@ -2082,6 +2091,7 @@ export const GameScene3D: React.FC<GameScene3DProps> = ({
         const dashMat = new THREE.MeshBasicMaterial({
           color: 0xffffff,
           fog: false,
+          toneMapped: false,
           envMap: null,
           reflectivity: 0,
           polygonOffset: true,
@@ -3145,6 +3155,7 @@ export const GameScene3D: React.FC<GameScene3DProps> = ({
       map: crosswalkTex,
       transparent: true,
       fog: false,
+      toneMapped: false,
       envMap: null,
       reflectivity: 0,
       depthWrite: false,

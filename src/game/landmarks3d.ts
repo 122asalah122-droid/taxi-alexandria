@@ -842,6 +842,7 @@ export function buildAllAlexandriaLandmarks(
       new THREE.MeshBasicMaterial({
         map: bridgeRoadTex,
         fog: false,
+        toneMapped: false,
         envMap: null,
         reflectivity: 0,
         polygonOffset: true,
