@@ -961,7 +961,7 @@ export const ALEX_DISTRICTS: AlexDistrictDef[] = [
     name: 'الإسكندرية الكاملة · ربط المدينة كلها ببعض',
     englishName: 'GRAND CONNECTED ALEXANDRIA',
     subtitle: 'الخريطة الكبرى المترابطة! تجمع الـ ٥ مناطق في مدينة واحدة ضخمة متصلة بدون تحميل: الكورنيش ← أبو قير والقطار المعلق ← سيدي جابر ومحطة القطار وشارع أبو قير ← الرأس السوداء وفيكتوريا ← مدينة الأنفوشي!',
-    featureHighlight: '٥ مناطق متصلة في طريق واحد ضخم (٦ كم) · الكورنيش + القطار المعلق + محطة سيدي جابر والشوارع الجانبية + برج الساعة وترام فيكتوريا + حلقة سمك وفنار الأنفوشي · أعلى أجرة في اللعبة ×2.40',
+    featureHighlight: '٥ مناطق متصلة في طريق واحد ضخم (40 كم) · الكورنيش + القطار المعلق + محطة سيدي جابر والشوارع الجانبية + برج الساعة وترام فيكتوريا + حلقة سمك وفنار الأنفوشي · أعلى أجرة في اللعبة ×2.40',
     price: 15000,
     hasSea: false,
     requiresAllOtherDistricts: true,
@@ -1410,6 +1410,33 @@ export const RACE_BIKES: RaceBikeDef[] = [
 
 export const MOTO_MODELS = RACE_BIKES;
 
+export function formatEgp(amount: number): string {
+  const safe = Number.isFinite(amount) ? Math.round(amount) : 0;
+  return safe.toLocaleString('en-US');
+}
+
+export function getMotoPrereqStatus(
+  motoId: RaceBikeId,
+  unlockedMotos: RaceBikeId[],
+): { prereqMet: boolean; prevMoto: RaceBikeDef | null } {
+  const idx = MOTO_MODELS.findIndex((m) => m.id === motoId);
+  if (idx <= 0) return { prereqMet: true, prevMoto: null };
+  const prevMoto = MOTO_MODELS[idx - 1];
+  const prereqMet = MOTO_MODELS.slice(0, idx).every((m) => unlockedMotos.includes(m.id));
+  return { prereqMet, prevMoto };
+}
+
+export function getDistrictPrereqStatus(
+  districtId: AlexDistrictId,
+  unlockedDistricts: AlexDistrictId[],
+): { prereqMet: boolean; prevDistrict: AlexDistrictDef | null } {
+  const idx = ALEX_DISTRICTS.findIndex((d) => d.id === districtId);
+  if (idx <= 0) return { prereqMet: true, prevDistrict: null };
+  const prevDistrict = ALEX_DISTRICTS[idx - 1];
+  const prereqMet = ALEX_DISTRICTS.slice(0, idx).every((d) => unlockedDistricts.includes(d.id));
+  return { prereqMet, prevDistrict };
+}
+
 export function getTodayDateKey(): string {
   const now = new Date();
   return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
@@ -1419,7 +1446,7 @@ export function getMotoById(id?: string): RaceBikeDef {
   return RACE_BIKES.find((b) => b.id === id) ?? RACE_BIKES[0];
 }
 
-const STORAGE_KEY = 'alex_taxi_progress_v3';
+const STORAGE_KEY = 'alex_taxi_progress_v4';
 const CONTROLS_KEY = 'alex_taxi_controls_v1';
 const RACE_CONFIG_KEY = 'alex_taxi_race_cfg_v1';
 
@@ -1463,7 +1490,7 @@ export const DEFAULT_OWNED_MOTO_PARTS: string[] = [
 ];
 
 export const DEFAULT_PROGRESS: PlayerProgress = {
-  wallet: 450,
+  wallet: 0,
   dailyEarnings: 0,
   dailyTrips: 0,
   dailyDate: getTodayDateKey(),
@@ -1506,44 +1533,52 @@ export const DEFAULT_RACE_CONFIG: RaceConfig = {
 export function loadProgress(): PlayerProgress {
   try {
     const today = getTodayDateKey();
-    const raw =
-      window.localStorage.getItem(STORAGE_KEY) ||
-      window.localStorage.getItem('alex_taxi_progress_v2') ||
-      window.localStorage.getItem('alex_taxi_progress_v1');
+    const raw = window.localStorage.getItem(STORAGE_KEY);
     if (!raw) return { ...DEFAULT_PROGRESS, dailyDate: today };
-    const parsed = JSON.parse(raw) as Partial<PlayerProgress> & {
-      stanleyCompletedCount?: number;
-      abouQirCompletedCount?: number;
-      unlockedTaxis?: string[];
-    };
+    const parsed = JSON.parse(raw) as Partial<PlayerProgress>;
     const mergedOwned = Array.from(
       new Set([...DEFAULT_OWNED_MOTO_PARTS, ...(Array.isArray(parsed.ownedMotoParts) ? parsed.ownedMotoParts : [])]),
     );
     const validMotoIds = new Set<string>(RACE_BIKES.map((b) => b.id));
-    const parsedUnlockedMotos = Array.isArray(parsed.unlockedMotos)
-      ? parsed.unlockedMotos.filter((id): id is RaceBikeId => validMotoIds.has(id))
-      : [];
-    const unlockedMotos: RaceBikeId[] = Array.from(new Set<RaceBikeId>(['vespa_lv1', ...parsedUnlockedMotos]));
+    const parsedMotoSet = new Set<RaceBikeId>(
+      Array.isArray(parsed.unlockedMotos)
+        ? parsed.unlockedMotos.filter((id): id is RaceBikeId => validMotoIds.has(id))
+        : [],
+    );
+    // Enforce contiguous sequential unlocks starting from level 1
+    const unlockedMotos: RaceBikeId[] = ['vespa_lv1'];
+    for (let i = 1; i < RACE_BIKES.length; i++) {
+      const id = RACE_BIKES[i].id;
+      if (parsedMotoSet.has(id)) {
+        unlockedMotos.push(id);
+      } else {
+        break;
+      }
+    }
     const selectedMotoId: RaceBikeId =
       parsed.selectedMotoId && unlockedMotos.includes(parsed.selectedMotoId)
         ? parsed.selectedMotoId
-        : unlockedMotos[unlockedMotos.length - 1] ?? 'vespa_lv1';
+        : 'vespa_lv1';
 
-    // Migrate legacy multi-taxi saves cleanly into the single 7-level self-evolving Taxi
     let taxiLevel = typeof parsed.taxiLevel === 'number' ? parsed.taxiLevel : 1;
-    if (!parsed.taxiLevel && Array.isArray(parsed.unlockedTaxis)) {
-      if (parsed.unlockedTaxis.includes('modern')) taxiLevel = 3;
-      else if (parsed.unlockedTaxis.includes('lada2107')) taxiLevel = 2;
-    }
     taxiLevel = Math.max(1, Math.min(MAX_TAXI_LEVEL, Math.round(taxiLevel)));
 
     const validDistrictIds = new Set<string>(ALEX_DISTRICTS.map((d) => d.id));
-    const parsedDistricts = Array.isArray(parsed.unlockedDistricts)
-      ? parsed.unlockedDistricts.filter((id): id is AlexDistrictId => validDistrictIds.has(id))
-      : [];
-    const unlockedDistricts: AlexDistrictId[] = Array.from(
-      new Set<AlexDistrictId>(['corniche', ...parsedDistricts]),
+    const parsedDistrictSet = new Set<AlexDistrictId>(
+      Array.isArray(parsed.unlockedDistricts)
+        ? parsed.unlockedDistricts.filter((id): id is AlexDistrictId => validDistrictIds.has(id))
+        : [],
     );
+    // Enforce contiguous sequential district unlocks starting from Corniche
+    const unlockedDistricts: AlexDistrictId[] = ['corniche'];
+    for (let i = 1; i < ALEX_DISTRICTS.length; i++) {
+      const id = ALEX_DISTRICTS[i].id;
+      if (parsedDistrictSet.has(id)) {
+        unlockedDistricts.push(id);
+      } else {
+        break;
+      }
+    }
     const selectedDistrictId: AlexDistrictId =
       parsed.selectedDistrictId && unlockedDistricts.includes(parsed.selectedDistrictId)
         ? parsed.selectedDistrictId
@@ -1553,20 +1588,24 @@ export function loadProgress(): PlayerProgress {
     return {
       ...DEFAULT_PROGRESS,
       ...parsed,
+      wallet: Math.max(0, Number(parsed.wallet) || 0),
       dailyDate: today,
-      dailyEarnings: isSameDay ? (parsed.dailyEarnings ?? 0) : 0,
-      dailyTrips: isSameDay ? (parsed.dailyTrips ?? 0) : 0,
-      totalPoints: parsed.totalPoints ?? 0,
-      mandaraCompletedCount:
-        parsed.mandaraCompletedCount ?? parsed.stanleyCompletedCount ?? parsed.abouQirCompletedCount ?? 0,
+      dailyEarnings: isSameDay ? Math.max(0, Number(parsed.dailyEarnings) || 0) : 0,
+      dailyTrips: isSameDay ? Math.max(0, Number(parsed.dailyTrips) || 0) : 0,
+      totalPoints: Math.max(0, Number(parsed.totalPoints) || 0),
+      bestEarnings: Math.max(0, Number(parsed.bestEarnings) || 0),
+      bestTrips: Math.max(0, Number(parsed.bestTrips) || 0),
+      totalTrips: Math.max(0, Number(parsed.totalTrips) || 0),
+      mandaraCompletedCount: Math.max(0, Number(parsed.mandaraCompletedCount) || 0),
       taxiLevel,
       selectedDistrictId,
       unlockedDistricts,
       selectedMotoId,
       unlockedMotos,
       upgrades: {
-        ...DEFAULT_PROGRESS.upgrades,
-        ...(parsed.upgrades ?? {}),
+        engine: Math.max(0, Math.min(UPGRADE_INFO.engine.maxLevel, Number(parsed.upgrades?.engine) || 0)),
+        tank: Math.max(0, Math.min(UPGRADE_INFO.tank.maxLevel, Number(parsed.upgrades?.tank) || 0)),
+        brakes: Math.max(0, Math.min(UPGRADE_INFO.brakes.maxLevel, Number(parsed.upgrades?.brakes) || 0)),
       },
       bestRaceTimes: parsed.bestRaceTimes ?? {},
       motoTuning: {

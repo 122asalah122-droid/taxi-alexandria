@@ -6,6 +6,7 @@ import {
   Coins,
   Flag,
   Gauge,
+  Gift,
   Lock,
   Moon,
   SlidersHorizontal,
@@ -16,7 +17,8 @@ import {
   X,
   Zap,
 } from 'lucide-react';
-import { formatRaceTime, getMotoById, RACE_BIKES, RACE_TRACKS } from '../game/data';
+import { ADMOB_CONFIG, RewardedAdQuotaStatus } from '../game/admob';
+import { formatEgp, formatRaceTime, getMotoById, getMotoPrereqStatus, RACE_BIKES, RACE_TRACKS } from '../game/data';
 import { buildPlayerVehicle3D, disposeObject3D } from '../game/models3d';
 import { getPerformanceProfile } from '../game/perfProfile';
 import { createSeaTexture, createSkyDomeMaterial, setTextureResolutionScale } from '../game/textures3d';
@@ -40,6 +42,10 @@ interface RaceSetupScreenProps {
   riderStyle: RiderStyle;
   atmosphere: AtmosphereMode;
   graphicsMode?: GraphicsMode;
+  adsRemoved?: boolean;
+  rewardAdBusy?: boolean;
+  rewardQuota?: RewardedAdQuotaStatus;
+  onWatchRewardedAd?: () => void;
   onChangeAtmosphere: (mode: AtmosphereMode) => void;
   onChangeConfig: (next: RaceConfig) => void;
   onSelectMoto: (motoId: RaceBikeId) => void;
@@ -505,6 +511,10 @@ export const RaceSetupScreen: React.FC<RaceSetupScreenProps> = ({
   riderStyle,
   atmosphere,
   graphicsMode = 'auto',
+  adsRemoved = false,
+  rewardAdBusy = false,
+  rewardQuota,
+  onWatchRewardedAd,
   onChangeAtmosphere,
   onChangeConfig,
   onSelectMoto,
@@ -518,7 +528,8 @@ export const RaceSetupScreen: React.FC<RaceSetupScreenProps> = ({
   const unlockedMotos = progress.unlockedMotos ?? ['vespa_lv1'];
   const selectedBike = getMotoById(config.bikeId);
   const selectedBikeUnlocked = unlockedMotos.includes(selectedBike.id);
-  const canAffordSelected = progress.wallet >= selectedBike.price;
+  const { prereqMet: selectedBikePrereqMet } = getMotoPrereqStatus(selectedBike.id, unlockedMotos);
+  const canAffordSelected = selectedBikePrereqMet && progress.wallet >= selectedBike.price;
   const speedUpgradeBonus = progress.upgrades.engine * 10;
   const effectiveTopSpeed = selectedBike.topSpeedKmh + speedUpgradeBonus;
   const selectedTrack = RACE_TRACKS.find((t) => t.id === config.trackId) ?? RACE_TRACKS[0];
@@ -622,8 +633,27 @@ export const RaceSetupScreen: React.FC<RaceSetupScreenProps> = ({
           </div>
           <div className="px-3 py-1.5 rounded-xl bg-slate-950/80 border border-amber-400/35 text-amber-300 font-black text-xs font-mono tabular-nums flex items-center gap-1.5 whitespace-nowrap">
             <Coins className="w-3.5 h-3.5 text-amber-400" />
-            <span>{progress.wallet} ج.م</span>
+            <span>{formatEgp(progress.wallet)} ج.م</span>
           </div>
+          {!adsRemoved && onWatchRewardedAd && rewardQuota && (
+            <button
+              type="button"
+              onClick={onWatchRewardedAd}
+              disabled={rewardAdBusy || !rewardQuota.canWatch}
+              className="min-h-[38px] px-3 py-1.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-60 disabled:cursor-not-allowed border border-emerald-300 text-slate-950 font-black text-xs flex items-center gap-1 whitespace-nowrap shrink-0 font-mono tabular-nums"
+            >
+              <Gift className="w-3.5 h-3.5 shrink-0" />
+              <span>
+                {rewardAdBusy
+                  ? 'جاري...'
+                  : rewardQuota.reason === 'cooldown'
+                    ? rewardQuota.formattedCooldown
+                    : rewardQuota.reason === 'daily_limit'
+                      ? `الحد (${rewardQuota.claimsUsed}/${rewardQuota.maxDailyUses})`
+                      : `+${formatEgp(ADMOB_CONFIG.rewardAmount)} ج.م (${rewardQuota.remainingDailyUses}/${rewardQuota.maxDailyUses})`}
+              </span>
+            </button>
+          )}
           <SeaSoundButton />
           <button
             type="button"
@@ -831,6 +861,7 @@ export const RaceSetupScreen: React.FC<RaceSetupScreenProps> = ({
                     type="button"
                     disabled={!canAffordSelected}
                     onClick={() => {
+                      if (!canAffordSelected) return;
                       onBuyMoto(selectedBike.id, selectedBike.price);
                       onChangeConfig({ ...config, bikeId: selectedBike.id });
                     }}
@@ -840,11 +871,13 @@ export const RaceSetupScreen: React.FC<RaceSetupScreenProps> = ({
                         : 'bg-white/10 text-slate-400 cursor-not-allowed'
                     }`}
                   >
-                    <Lock className="w-3.5 h-3.5" />
+                    <Lock className="w-3.5 h-3.5 shrink-0" />
                     <span>
-                      {canAffordSelected
-                        ? `فتح الموتوسيكل الآن (${selectedBike.price} ج.م)`
-                        : `مغلق — اجمع ${selectedBike.price} ج.م من الإيراد اليومي`}
+                      {!selectedBikePrereqMet
+                        ? `افتح المستوى السابق أولاً (${formatEgp(selectedBike.price)} ج.م)`
+                        : canAffordSelected
+                          ? `فتح الموتوسيكل الآن (${formatEgp(selectedBike.price)} ج.م)`
+                          : `مغلق — اجمع ${formatEgp(selectedBike.price)} ج.م من الإيراد اليومي`}
                     </span>
                   </button>
                 )}
@@ -960,11 +993,13 @@ export const RaceSetupScreen: React.FC<RaceSetupScreenProps> = ({
                   : 'bg-slate-800 border border-amber-400/40 text-amber-300'
               }`}
             >
-              <Lock className="w-5 h-5" />
+              <Lock className="w-5 h-5 shrink-0" />
               <span>
-                {canAffordSelected
-                  ? `افتح ${selectedBike.name} (${selectedBike.price} ج.م)`
-                  : `هذا الموتوسيكل مغلق (${selectedBike.price} ج.م) — اختر موتوسيكل مفتوح`}
+                {!selectedBikePrereqMet
+                  ? `افتح المستوى السابق أولاً (${formatEgp(selectedBike.price)} ج.م) — اختر موتوسيكل مفتوح`
+                  : canAffordSelected
+                    ? `افتح ${selectedBike.name} (${formatEgp(selectedBike.price)} ج.م)`
+                    : `هذا الموتوسيكل مغلق (${formatEgp(selectedBike.price)} ج.م) — اختر موتوسيكل مفتوح`}
               </span>
             </button>
           )}
@@ -995,8 +1030,8 @@ export const RaceSetupScreen: React.FC<RaceSetupScreenProps> = ({
                     اختر الموتوسيكل — 7 مستويات بمميزات خاصة
                   </h3>
                   <p className="text-xs text-slate-300 mt-0.5">
-                    رصيدك: <strong className="text-amber-300 font-mono">{progress.wallet} ج.م</strong> · الإيراد اليومي:{' '}
-                    <strong className="text-emerald-300 font-mono">{progress.dailyEarnings ?? 0} ج.م</strong>
+                    رصيدك: <strong className="text-amber-300 font-mono">{formatEgp(progress.wallet)} ج.م</strong> · الإيراد اليومي:{' '}
+                    <strong className="text-emerald-300 font-mono">{formatEgp(progress.dailyEarnings ?? 0)} ج.م</strong>
                   </p>
                 </div>
               </div>
@@ -1014,7 +1049,8 @@ export const RaceSetupScreen: React.FC<RaceSetupScreenProps> = ({
               {RACE_BIKES.map((bike) => {
                 const active = bike.id === config.bikeId;
                 const unlocked = unlockedMotos.includes(bike.id);
-                const canAfford = progress.wallet >= bike.price;
+                const { prereqMet } = getMotoPrereqStatus(bike.id, unlockedMotos);
+                const canAfford = prereqMet && progress.wallet >= bike.price;
                 const swatch = `#${bike.paintHex.toString(16).padStart(6, '0')}`;
                 const accent = `#${bike.accentHex.toString(16).padStart(6, '0')}`;
 
@@ -1100,6 +1136,7 @@ export const RaceSetupScreen: React.FC<RaceSetupScreenProps> = ({
                         type="button"
                         disabled={!canAfford}
                         onClick={() => {
+                          if (!canAfford) return;
                           onBuyMoto(bike.id, bike.price);
                           onChangeConfig({ ...config, bikeId: bike.id });
                           setBikePickerOpen(false);
@@ -1110,9 +1147,13 @@ export const RaceSetupScreen: React.FC<RaceSetupScreenProps> = ({
                             : 'bg-white/5 text-slate-500 cursor-not-allowed'
                         }`}
                       >
-                        <Lock className="w-3.5 h-3.5" />
+                        <Lock className="w-3.5 h-3.5 shrink-0" />
                         <span>
-                          {canAfford ? `شراء وفتح (${bike.price} ج.م)` : `يفتح بـ ${bike.price} ج.م`}
+                          {!prereqMet
+                            ? `افتح المستوى السابق أولاً (${formatEgp(bike.price)} ج.م)`
+                            : canAfford
+                              ? `شراء وفتح (${formatEgp(bike.price)} ج.م)`
+                              : `يفتح بـ ${formatEgp(bike.price)} ج.م`}
                         </span>
                       </button>
                     )}

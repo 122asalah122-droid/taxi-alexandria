@@ -6,17 +6,32 @@ import {
   Coins,
   Fuel,
   Gauge,
+  Gift,
   Lock,
   Shield,
   Sparkles,
   TrendingUp,
   Wrench,
 } from 'lucide-react';
-import { ALEX_DISTRICTS, getTaxiLevelDef, MOTO_MODELS, TAXI_LEVELS, UPGRADE_INFO } from '../game/data';
+import { ADMOB_CONFIG, RewardedAdQuotaStatus } from '../game/admob';
+import {
+  ALEX_DISTRICTS,
+  formatEgp,
+  getDistrictPrereqStatus,
+  getMotoPrereqStatus,
+  getTaxiLevelDef,
+  MOTO_MODELS,
+  TAXI_LEVELS,
+  UPGRADE_INFO,
+} from '../game/data';
 import { AlexDistrictId, PlayerProgress, RaceBikeId, UpgradeLevels } from '../game/types';
 
 interface GarageViewProps {
   progress: PlayerProgress;
+  adsRemoved?: boolean;
+  rewardAdBusy?: boolean;
+  rewardQuota?: RewardedAdQuotaStatus;
+  onWatchRewardedAd?: () => void;
   onSelectMoto: (motoId: RaceBikeId) => void;
   onBuyMoto: (motoId: RaceBikeId, price: number) => void;
   onUpgradeTaxi: () => void;
@@ -28,6 +43,10 @@ interface GarageViewProps {
 
 export const GarageView: React.FC<GarageViewProps> = ({
   progress,
+  adsRemoved = false,
+  rewardAdBusy = false,
+  rewardQuota,
+  onWatchRewardedAd,
   onSelectMoto,
   onBuyMoto,
   onUpgradeTaxi,
@@ -65,7 +84,7 @@ export const GarageView: React.FC<GarageViewProps> = ({
             <div>
               <div className="text-[10px] text-emerald-200/80">الإيراد اليومي ({progress.dailyTrips ?? 0} توصيلة)</div>
               <div className="text-emerald-300 font-black text-base font-mono tabular-nums">
-                {progress.dailyEarnings ?? 0} ج.م
+                {formatEgp(progress.dailyEarnings ?? 0)} ج.م
               </div>
             </div>
           </div>
@@ -75,10 +94,30 @@ export const GarageView: React.FC<GarageViewProps> = ({
             <div>
               <div className="text-[10px] text-amber-200/80">الرصيد المتاح</div>
               <div className="text-amber-300 font-black text-base font-mono tabular-nums">
-                {progress.wallet} ج.م
+                {formatEgp(progress.wallet)} ج.م
               </div>
             </div>
           </div>
+
+          {!adsRemoved && onWatchRewardedAd && rewardQuota && (
+            <button
+              type="button"
+              onClick={onWatchRewardedAd}
+              disabled={rewardAdBusy || !rewardQuota.canWatch}
+              className="min-h-[44px] px-4 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-60 disabled:cursor-not-allowed border border-emerald-300 text-slate-950 font-black text-xs sm:text-sm flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 font-mono tabular-nums"
+            >
+              <Gift className="w-4 h-4 shrink-0" />
+              <span>
+                {rewardAdBusy
+                  ? 'جاري التحميل...'
+                  : rewardQuota.reason === 'cooldown'
+                    ? `انتظر ${rewardQuota.formattedCooldown}`
+                    : rewardQuota.reason === 'daily_limit'
+                      ? `الحد اليومي (${rewardQuota.claimsUsed}/${rewardQuota.maxDailyUses})`
+                      : `مكافأة +${formatEgp(ADMOB_CONFIG.rewardAmount)} ج.م (${rewardQuota.remainingDailyUses}/${rewardQuota.maxDailyUses})`}
+              </span>
+            </button>
+          )}
 
           <button
             type="button"
@@ -111,7 +150,8 @@ export const GarageView: React.FC<GarageViewProps> = ({
           {MOTO_MODELS.map((moto) => {
             const isUnlocked = unlockedMotos.includes(moto.id);
             const isSelected = selectedMotoId === moto.id;
-            const canAfford = progress.wallet >= moto.price;
+            const { prereqMet } = getMotoPrereqStatus(moto.id, unlockedMotos);
+            const canAfford = prereqMet && progress.wallet >= moto.price;
             const effectiveSpeed = moto.topSpeedKmh + engineBonusKmh;
             const accentCss = `#${moto.accentHex.toString(16).padStart(6, '0')}`;
 
@@ -161,7 +201,7 @@ export const GarageView: React.FC<GarageViewProps> = ({
                         ? isSelected
                           ? 'مُجهّز الآن'
                           : 'مملوك'
-                        : `${moto.price.toLocaleString('en-US')} ج.م`}
+                        : `${formatEgp(moto.price)} ج.م`}
                     </span>
                   </div>
 
@@ -232,11 +272,13 @@ export const GarageView: React.FC<GarageViewProps> = ({
                         : 'bg-white/5 text-slate-500 cursor-not-allowed'
                     }`}
                   >
-                    <Lock className="w-4 h-4" />
+                    <Lock className="w-4 h-4 shrink-0" />
                     <span>
-                      {canAfford
-                        ? `فتح وشراء (${moto.price.toLocaleString('en-US')} ج.م)`
-                        : `تحتاج ${moto.price.toLocaleString('en-US')} ج.م`}
+                      {!prereqMet
+                        ? 'افتح المستوى السابق أولاً'
+                        : canAfford
+                          ? `فتح وشراء (${formatEgp(moto.price)} ج.م)`
+                          : `تحتاج ${formatEgp(moto.price)} ج.م`}
                     </span>
                   </button>
                 )}
@@ -328,8 +370,8 @@ export const GarageView: React.FC<GarageViewProps> = ({
                     {isMax
                       ? 'أقصى مستوى سرعة'
                       : canAfford
-                        ? `ترقية للمستوى ${level + 1} (${nextCost} ج.م)`
-                        : `التكلفة ${nextCost} ج.م`}
+                        ? `ترقية للمستوى ${level + 1} (${formatEgp(nextCost)} ج.م)`
+                        : `التكلفة ${formatEgp(nextCost)} ج.م`}
                   </span>
                 </button>
               </div>
@@ -377,8 +419,16 @@ export const GarageView: React.FC<GarageViewProps> = ({
                 >
                   صعوبة: {currentTaxiLv.difficultyLabel}
                 </span>
+                <span className="px-2.5 py-0.5 rounded-lg text-xs font-mono font-bold bg-white/5 border border-white/10 text-emerald-300 tabular-nums">
+                  سرعة {currentTaxiLv.topSpeedKmh} كم/س · أجرة ×{currentTaxiLv.fareMultiplier.toFixed(2)}
+                </span>
               </div>
               <p className="text-sm text-slate-300">{currentTaxiLv.subtitle}</p>
+              {nextTaxiLv && (
+                <p className="text-xs text-amber-200/90 font-bold">
+                  المستوى القادم ({nextTaxiLv.level}): {nextTaxiLv.name} · {nextTaxiLv.difficultyLabel} · سرعة {nextTaxiLv.topSpeedKmh} كم/س · أجرة ×{nextTaxiLv.fareMultiplier.toFixed(2)} · التكلفة {formatEgp(nextTaxiLv.upgradeCost)} ج.م
+                </p>
+              )}
             </div>
 
             {nextTaxiLv ? (
@@ -395,8 +445,8 @@ export const GarageView: React.FC<GarageViewProps> = ({
                 <Sparkles className="w-4 h-4" />
                 <span>
                   {canUpgradeTaxi
-                    ? `طوّر التاكسي للمستوى ${nextTaxiLv.level} (${nextTaxiLv.upgradeCost.toLocaleString('en-US')} ج.م)`
-                    : `الترقية للمستوى ${nextTaxiLv.level} بـ ${nextTaxiLv.upgradeCost.toLocaleString('en-US')} ج.م`}
+                    ? `طوّر التاكسي للمستوى ${nextTaxiLv.level} (${formatEgp(nextTaxiLv.upgradeCost)} ج.م)`
+                    : `الترقية للمستوى ${nextTaxiLv.level} بـ ${formatEgp(nextTaxiLv.upgradeCost)} ج.م`}
                 </span>
               </button>
             ) : (
@@ -412,6 +462,7 @@ export const GarageView: React.FC<GarageViewProps> = ({
             {TAXI_LEVELS.map((lv) => {
               const reached = progress.taxiLevel >= lv.level;
               const isCurrent = progress.taxiLevel === lv.level;
+              const isNext = progress.taxiLevel + 1 === lv.level;
               return (
                 <div
                   key={lv.level}
@@ -420,13 +471,16 @@ export const GarageView: React.FC<GarageViewProps> = ({
                       ? 'bg-[#1a2b42] border-amber-400'
                       : reached
                         ? 'bg-emerald-500/10 border-emerald-400/35'
-                        : 'bg-[#0e1622] border-white/10 opacity-80'
+                        : isNext
+                          ? 'bg-[#121c2d] border-sky-400/40'
+                          : 'bg-[#0e1622] border-white/10 opacity-80'
                   }`}
                 >
                   <div className="flex items-center justify-between gap-2 text-xs">
                     <span className="font-black text-amber-300">مستوى {lv.level}</span>
                     <span className="font-bold text-slate-300">{lv.difficultyLabel}</span>
                   </div>
+                  <div className="text-xs font-bold text-slate-200 leading-snug">{lv.name}</div>
                   <div className="text-xs font-mono text-white font-bold tabular-nums">
                     سرعة {lv.topSpeedKmh} كم/س · أجرة ×{lv.fareMultiplier.toFixed(2)}
                   </div>
@@ -435,12 +489,25 @@ export const GarageView: React.FC<GarageViewProps> = ({
                       <li key={perk}>• {perk}</li>
                     ))}
                   </ul>
-                  <div className="text-[11px] font-bold pt-1 border-t border-white/10 text-emerald-300">
-                    {isCurrent
-                      ? 'المستوى الحالي ✓'
-                      : reached
-                        ? 'تم التطوير ✓'
-                        : `التكلفة: ${lv.upgradeCost} ج.م`}
+                  <div
+                    className={`text-[11px] font-bold pt-1 border-t border-white/10 flex items-center gap-1 ${
+                      reached
+                        ? 'text-emerald-300'
+                        : isNext
+                          ? 'text-amber-300'
+                          : 'text-slate-400'
+                    }`}
+                  >
+                    {!reached && !isNext && <Lock className="w-3 h-3 shrink-0" />}
+                    <span>
+                      {isCurrent
+                        ? 'المستوى الحالي ✓'
+                        : reached
+                          ? 'تم التطوير ✓'
+                          : isNext
+                            ? `المستوى القادم · التكلفة: ${formatEgp(lv.upgradeCost)} ج.م`
+                            : `افتح المستوى السابق أولاً · ${formatEgp(lv.upgradeCost)} ج.م`}
+                    </span>
                   </div>
                 </div>
               );
@@ -449,14 +516,14 @@ export const GarageView: React.FC<GarageViewProps> = ({
         </div>
       </div>
 
-      {/* 4 Alexandria Districts (Corniche Free + 3 Paid Unlockable Districts) */}
+      {/* Alexandria Districts (Sequential Unlocking) */}
       <div className="space-y-5 pt-6 border-t border-white/10">
         <div>
           <h2 className="text-xl font-black text-sky-300">
-            مناطق ومدن مشاوير تاكسي الإسكندرية (تُفتح برصيد اللعبة)
+            مناطق ومدن مشاوير تاكسي الإسكندرية (تُفتح بالترتيب برصيد اللعبة)
           </h2>
           <p className="text-xs sm:text-sm text-slate-400 mt-0.5">
-            افتح منطقة أبو قير البلد والقطار المعلق العلوي، طريق الرأس السوداء ← فيكتوريا، ومدينة الأنفوشي برصيد المشاوير داخل اللعبة!
+            افتح منطقة أبو قير البلد والقطار المعلق العلوي، طريق سيدي جابر وشارع أبو قير، طريق الرأس السوداء ← فيكتوريا، ومدينة الأنفوشي بالترتيب لربط الإسكندرية الكاملة!
           </p>
         </div>
 
@@ -464,7 +531,8 @@ export const GarageView: React.FC<GarageViewProps> = ({
           {ALEX_DISTRICTS.map((dist) => {
             const isUnlocked = unlockedDistricts.includes(dist.id);
             const isSelected = selectedDistrictId === dist.id;
-            const canAfford = progress.wallet >= dist.price;
+            const { prereqMet } = getDistrictPrereqStatus(dist.id, unlockedDistricts);
+            const canAfford = prereqMet && progress.wallet >= dist.price;
             return (
               <div
                 key={dist.id}
@@ -517,9 +585,13 @@ export const GarageView: React.FC<GarageViewProps> = ({
                         : 'bg-white/5 text-slate-500 cursor-not-allowed'
                     }`}
                   >
-                    <Lock className="w-4 h-4" />
+                    <Lock className="w-4 h-4 shrink-0" />
                     <span>
-                      {canAfford ? `فتح المنطقة الآن (${dist.price} ج.م)` : `تُفتح بـ ${dist.price} ج.م`}
+                      {!prereqMet
+                        ? `افتح المستوى السابق أولاً · ${formatEgp(dist.price)} ج.م`
+                        : canAfford
+                          ? `فتح المنطقة الآن (${formatEgp(dist.price)} ج.م)`
+                          : `تُفتح بـ ${formatEgp(dist.price)} ج.م`}
                     </span>
                   </button>
                 )}

@@ -6,6 +6,7 @@ import {
   Flag,
   Fuel,
   Gift,
+  Lock,
   MapPin,
   Moon,
   Pause,
@@ -30,9 +31,11 @@ import { RaceSetupScreen } from './components/RaceSetupScreen';
 import { SeaSoundButton } from './components/SeaSoundButton';
 import {
   ADMOB_CONFIG,
+  getRewardedAdQuotaStatus,
   hideBottomBannerAd,
   initializeAdMob,
   maybeShowInterstitialAfterRound,
+  RewardedAdQuotaStatus,
   showRewardedAdForBonus,
 } from './game/admob';
 import {
@@ -41,9 +44,12 @@ import {
 } from './game/playBilling';
 import {
   ALEX_DISTRICTS,
+  formatEgp,
   formatRaceTime,
   getAlexDistrictById,
+  getDistrictPrereqStatus,
   getMotoById,
+  getMotoPrereqStatus,
   getTaxiLevelDef,
   getTodayDateKey,
   LANDMARKS,
@@ -165,12 +171,27 @@ export default function App() {
   const [lastSummary, setLastSummary] = useState<RunSummary | null>(null);
   const [introHintVisible, setIntroHintVisible] = useState(false);
   const [rewardAdBusy, setRewardAdBusy] = useState(false);
+  const [rewardQuota, setRewardQuota] = useState<RewardedAdQuotaStatus>(() => getRewardedAdQuotaStatus());
   const [billingMessage, setBillingMessage] = useState<string | null>(null);
   const billingToastTimerRef = useRef<number | null>(null);
   const creditedEarningsRef = useRef(0);
   const creditedTripsRef = useRef(0);
 
   const adsRemoved = Boolean(progress.adsRemoved);
+
+  // Live 1-second ticker for global 10-minute cooldown & 24h daily limit across ALL sections
+  useEffect(() => {
+    const syncQuota = () => setRewardQuota(getRewardedAdQuotaStatus());
+    window.addEventListener('focus', syncQuota);
+    window.addEventListener('storage', syncQuota);
+    const needsTick = rewardQuota.cooldownRemainingMs > 0 || rewardQuota.dailyResetRemainingMs > 0;
+    const intervalId = needsTick ? window.setInterval(syncQuota, 1000) : null;
+    return () => {
+      window.removeEventListener('focus', syncQuota);
+      window.removeEventListener('storage', syncQuota);
+      if (intervalId !== null) window.clearInterval(intervalId);
+    };
+  }, [rewardQuota.cooldownRemainingMs > 0, rewardQuota.dailyResetRemainingMs > 0]);
 
   const showBillingMessage = useCallback((msg: string) => {
     setBillingMessage(msg);
@@ -407,10 +428,22 @@ export default function App() {
   );
 
   const handleWatchRewardedAd = useCallback(async () => {
+    const latestQuota = getRewardedAdQuotaStatus();
+    setRewardQuota(latestQuota);
     if (adsRemoved || rewardAdBusy) return;
+    if (!latestQuota.canWatch) {
+      showBillingMessage(
+        latestQuota.reason === 'cooldown'
+          ? `يرجى الانتظار ${latestQuota.formattedCooldown} قبل مشاهدة إعلان جديد.`
+          : `تم استهلاك الحد الأقصى اليومي للمكافآت (${latestQuota.maxDailyUses}/${latestQuota.maxDailyUses}) — يتجدد تلقائياً خلال ${latestQuota.formattedDailyReset} ساعة.`,
+      );
+      return;
+    }
+
     setRewardAdBusy(true);
     try {
       const outcome = await showRewardedAdForBonus(adsRemoved);
+      setRewardQuota(outcome.quota);
       if (outcome.status === 'rewarded') {
         const bonus = outcome.amount;
         const today = getTodayDateKey();
@@ -425,11 +458,14 @@ export default function App() {
         });
         soundFX.playDropoff();
         showBillingMessage(
-          outcome.isPreviewDemo
-            ? `🎁 مكافأة معاينة تجريبية: تمت إضافة +${bonus} ج.م لرصيدك داخل اللعبة!`
-            : `🎉 مبروك! تمت إضافة +${bonus} ج.م مكافأة مشاهدة الإعلان لرصيدك!`,
+          `🎉 مبروك! تمت إضافة +${formatEgp(bonus)} ج.م لرصيدك (متبقي اليوم: ${outcome.quota.remainingDailyUses}/${outcome.quota.maxDailyUses})`,
         );
-      } else if (outcome.status === 'incomplete' || outcome.status === 'error') {
+      } else if (
+        outcome.status === 'incomplete' ||
+        outcome.status === 'cooldown' ||
+        outcome.status === 'daily_limit' ||
+        outcome.status === 'error'
+      ) {
         showBillingMessage(outcome.message);
       }
     } finally {
@@ -509,14 +545,20 @@ export default function App() {
   );
 
   const handleBuyMoto = useCallback(
-    (motoId: RaceBikeId, price: number) => {
+    (motoId: RaceBikeId, _price: number) => {
       const moto = getMotoById(motoId);
+      const currentOwned = progress.unlockedMotos ?? ['vespa_lv1'];
+      const { prereqMet } = getMotoPrereqStatus(motoId, currentOwned);
+      if (!prereqMet || currentOwned.includes(motoId) || progress.wallet < moto.price) {
+        return;
+      }
       updateProgress((prev) => {
         const owned = prev.unlockedMotos ?? ['vespa_lv1'];
-        if (prev.wallet < price || owned.includes(motoId)) return prev;
+        if (!getMotoPrereqStatus(motoId, owned).prereqMet) return prev;
+        if (prev.wallet < moto.price || owned.includes(motoId)) return prev;
         return {
           ...prev,
-          wallet: prev.wallet - price,
+          wallet: prev.wallet - moto.price,
           unlockedMotos: [...owned, motoId],
           selectedMotoId: motoId,
           motoTuning: prev.motoTuning
@@ -535,7 +577,7 @@ export default function App() {
         return next;
       });
     },
-    [updateProgress],
+    [progress.unlockedMotos, progress.wallet, updateProgress],
   );
 
   const handleUpgradeTaxi = () => {
@@ -560,34 +602,34 @@ export default function App() {
     });
   };
 
-  const handleBuyDistrict = (districtId: AlexDistrictId, price: number) => {
+  const handleBuyDistrict = (districtId: AlexDistrictId, _price: number) => {
     const targetDist = getAlexDistrictById(districtId);
     updateProgress((prev) => {
       const owned = prev.unlockedDistricts ?? ['corniche'];
-      if (prev.wallet < price || owned.includes(districtId)) return prev;
-      if (targetDist.requiresAllOtherDistricts) {
-        const requiredIds = ALEX_DISTRICTS.filter((d) => !d.requiresAllOtherDistricts).map((d) => d.id);
-        if (!requiredIds.every((id) => owned.includes(id))) return prev;
-      }
+      const { prereqMet } = getDistrictPrereqStatus(districtId, owned);
+      if (!prereqMet || prev.wallet < targetDist.price || owned.includes(districtId)) return prev;
       return {
         ...prev,
-        wallet: prev.wallet - price,
+        wallet: prev.wallet - targetDist.price,
         unlockedDistricts: [...owned, districtId],
         selectedDistrictId: districtId,
       };
     });
   };
 
-  const handleBuyUpgrade = (key: keyof UpgradeLevels, cost: number) => {
-    const maxLevel = UPGRADE_INFO[key].maxLevel;
+  const handleBuyUpgrade = (key: keyof UpgradeLevels, _cost: number) => {
+    const info = UPGRADE_INFO[key];
     updateProgress((prev) => {
-      if (prev.wallet < cost || prev.upgrades[key] >= maxLevel) return prev;
+      const currentLevel = prev.upgrades[key];
+      if (currentLevel >= info.maxLevel) return prev;
+      const stepCost = info.costs[currentLevel];
+      if (stepCost === undefined || prev.wallet < stepCost) return prev;
       return {
         ...prev,
-        wallet: prev.wallet - cost,
+        wallet: prev.wallet - stepCost,
         upgrades: {
           ...prev.upgrades,
-          [key]: prev.upgrades[key] + 1,
+          [key]: currentLevel + 1,
         },
       };
     });
@@ -688,23 +730,31 @@ export default function App() {
             <div className="flex items-center gap-2 sm:gap-3 flex-wrap justify-end">
               <div className="hidden sm:flex px-3 py-1.5 sm:py-2 rounded-xl bg-[#0f141e]/85 border-[1.5px] border-emerald-400/60 text-emerald-300 font-extrabold text-xs items-center gap-1.5 font-mono tabular-nums shadow-md">
                 <TrendingUp className="w-3.5 h-3.5 text-emerald-400" />
-                <span>إيراد اليوم: {progress.dailyEarnings ?? 0} ج.م</span>
+                <span>إيراد اليوم: {formatEgp(progress.dailyEarnings ?? 0)} ج.م</span>
               </div>
 
               <div className="px-3.5 sm:px-4 py-1.5 sm:py-2 rounded-xl bg-[#0f141e]/85 border-[1.5px] border-[#ffd700] text-[#ffd700] font-extrabold text-xs sm:text-sm flex items-center gap-1.5 font-mono tabular-nums shadow-md">
                 <span aria-hidden="true">💰</span>
-                <span>{progress.wallet} ج.م</span>
+                <span>{formatEgp(progress.wallet)} ج.م</span>
               </div>
 
               {!adsRemoved && (
                 <button
                   type="button"
                   onClick={handleWatchRewardedAd}
-                  disabled={rewardAdBusy}
-                  className="px-3 sm:px-3.5 py-1.5 sm:py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-60 border border-emerald-300 text-slate-950 font-black text-xs sm:text-sm flex items-center gap-1.5 transition-all hover:scale-105 shadow-md"
+                  disabled={rewardAdBusy || !rewardQuota.canWatch}
+                  className="px-3 sm:px-3.5 py-1.5 sm:py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-60 disabled:cursor-not-allowed border border-emerald-300 text-slate-950 font-black text-xs sm:text-sm flex items-center gap-1.5 transition-all hover:scale-105 disabled:hover:scale-100 shadow-md font-mono tabular-nums"
                 >
                   <Gift className="w-3.5 h-3.5 shrink-0" />
-                  <span>{rewardAdBusy ? 'جاري التحميل...' : `فلوس مجانية +${ADMOB_CONFIG.rewardAmount} ج.م`}</span>
+                  <span>
+                    {rewardAdBusy
+                      ? 'جاري التحميل...'
+                      : rewardQuota.reason === 'cooldown'
+                        ? `انتظر ${rewardQuota.formattedCooldown}`
+                        : rewardQuota.reason === 'daily_limit'
+                          ? `الحد اليومي (${rewardQuota.claimsUsed}/${rewardQuota.maxDailyUses})`
+                          : `فلوس مجانية +${formatEgp(ADMOB_CONFIG.rewardAmount)} ج.م (${rewardQuota.remainingDailyUses}/${rewardQuota.maxDailyUses})`}
+                  </span>
                 </button>
               )}
 
@@ -828,6 +878,10 @@ export default function App() {
           riderStyle="green_tracksuit"
           atmosphere={atmosphere}
           graphicsMode={controls.graphicsMode}
+          adsRemoved={adsRemoved}
+          rewardAdBusy={rewardAdBusy}
+          rewardQuota={rewardQuota}
+          onWatchRewardedAd={handleWatchRewardedAd}
           onChangeAtmosphere={setAtmosphere}
           onChangeConfig={handleChangeRaceConfig}
           onSelectMoto={handleSelectMoto}
@@ -847,6 +901,10 @@ export default function App() {
           progress={progress}
           atmosphere={atmosphere}
           graphicsMode={controls.graphicsMode}
+          adsRemoved={adsRemoved}
+          rewardAdBusy={rewardAdBusy}
+          rewardQuota={rewardQuota}
+          onWatchRewardedAd={handleWatchRewardedAd}
           onChangeAtmosphere={setAtmosphere}
           onSaveTuning={handleSaveMotoTuning}
           onSelectMoto={handleSelectMoto}
@@ -904,6 +962,10 @@ export default function App() {
             <main className="flex-1">
               <GarageView
                 progress={progress}
+                adsRemoved={adsRemoved}
+                rewardAdBusy={rewardAdBusy}
+                rewardQuota={rewardQuota}
+                onWatchRewardedAd={handleWatchRewardedAd}
                 onSelectMoto={handleSelectMoto}
                 onBuyMoto={handleBuyMoto}
                 onUpgradeTaxi={handleUpgradeTaxi}
@@ -960,17 +1022,25 @@ export default function App() {
                 </div>
                 <div className="flex items-center gap-2 flex-wrap justify-end shrink-0">
                   <div className="px-2.5 py-1.5 rounded-lg bg-amber-400/15 border border-amber-400/40 text-amber-300 font-mono font-black text-xs tabular-nums">
-                    💰 {progress.wallet} ج.م
+                    💰 {formatEgp(progress.wallet)} ج.م
                   </div>
                   {!adsRemoved && (
                     <button
                       type="button"
                       onClick={handleWatchRewardedAd}
-                      disabled={rewardAdBusy}
-                      className="px-2.5 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 disabled:opacity-60 text-slate-950 font-black text-xs flex items-center gap-1 whitespace-nowrap transition-colors"
+                      disabled={rewardAdBusy || !rewardQuota.canWatch}
+                      className="px-2.5 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 disabled:opacity-60 disabled:cursor-not-allowed text-slate-950 font-black text-xs flex items-center gap-1 whitespace-nowrap transition-colors font-mono tabular-nums"
                     >
                       <Gift className="w-3.5 h-3.5 shrink-0" />
-                      <span>+{ADMOB_CONFIG.rewardAmount} ج.م</span>
+                      <span>
+                        {rewardAdBusy
+                          ? 'جاري...'
+                          : rewardQuota.reason === 'cooldown'
+                            ? rewardQuota.formattedCooldown
+                            : rewardQuota.reason === 'daily_limit'
+                              ? `الحد (${rewardQuota.claimsUsed}/${rewardQuota.maxDailyUses})`
+                              : `+${formatEgp(ADMOB_CONFIG.rewardAmount)} ج.م (${rewardQuota.remainingDailyUses}/${rewardQuota.maxDailyUses})`}
+                      </span>
                     </button>
                   )}
                   <button
@@ -995,13 +1065,13 @@ export default function App() {
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
                     <div className="text-xs font-bold text-amber-300">
-                      🚕 تاكسي الإسكندرية المتطور (7 مستويات · يتطور برصيد المشاوير داخل اللعبة)
+                      🚕 تاكسي الإسكندرية المتطور (المستوى {curTaxi.level} / {TAXI_LEVELS.length} · يتطور بالترتيب برصيد المشاوير)
                     </div>
                     <div className="text-sm sm:text-base font-black text-white mt-0.5">
                       {curTaxi.name} — صعوبة: {curTaxi.difficultyLabel}
                     </div>
                   </div>
-                  <div className="text-xs font-mono font-bold text-emerald-300">
+                  <div className="text-xs font-mono font-bold text-emerald-300 tabular-nums">
                     {curTaxi.topSpeedKmh} كم/س · أجرة ×{curTaxi.fareMultiplier.toFixed(2)}
                   </div>
                 </div>
@@ -1010,25 +1080,46 @@ export default function App() {
                 <div className="grid grid-cols-4 sm:grid-cols-7 gap-1.5">
                   {TAXI_LEVELS.map((lv) => {
                     const done = progress.taxiLevel >= lv.level;
+                    const isCurrent = progress.taxiLevel === lv.level;
+                    const isNext = progress.taxiLevel + 1 === lv.level;
                     return (
                       <div
                         key={lv.level}
                         className={`px-1.5 py-1.5 rounded-lg border text-center ${
-                          done
-                            ? 'bg-amber-400/20 border-amber-400 text-amber-200'
-                            : 'bg-white/5 border-white/10 text-slate-500'
+                          isCurrent
+                            ? 'bg-amber-400/25 border-amber-400 text-amber-200'
+                            : done
+                              ? 'bg-amber-400/15 border-amber-400/50 text-amber-200'
+                              : isNext
+                                ? 'bg-white/10 border-sky-400/50 text-sky-200'
+                                : 'bg-white/5 border-white/10 text-slate-500'
                         }`}
                       >
-                        <div className="text-[10px] font-black">مستوى {lv.level}</div>
+                        <div className="text-[10px] font-black flex items-center justify-center gap-0.5">
+                          {!done && !isNext && <Lock className="w-2.5 h-2.5 shrink-0" />}
+                          <span>مستوى {lv.level}</span>
+                        </div>
                         <div className="text-[9px] font-bold truncate">{lv.difficultyLabel}</div>
+                        <div className="text-[9px] font-mono tabular-nums truncate">
+                          {isCurrent
+                            ? 'الحالي ✓'
+                            : done
+                              ? 'مفتوح ✓'
+                              : `${formatEgp(lv.upgradeCost)} ج.م`}
+                        </div>
                       </div>
                     );
                   })}
                 </div>
 
                 <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-                  <div className="text-[11px] text-slate-300">
-                    {curTaxi.visualPerks.join(' · ')}
+                  <div className="text-[11px] text-slate-300 space-y-0.5">
+                    <div>{curTaxi.visualPerks.join(' · ')}</div>
+                    {nextTaxi && (
+                      <div className="text-amber-200/90 font-bold">
+                        المستوى القادم ({nextTaxi.level}): {nextTaxi.name} · {nextTaxi.topSpeedKmh} كم/س · أجرة ×{nextTaxi.fareMultiplier.toFixed(2)} · {formatEgp(nextTaxi.upgradeCost)} ج.م
+                      </div>
+                    )}
                   </div>
                   {nextTaxi ? (
                     <button
@@ -1042,8 +1133,8 @@ export default function App() {
                       }`}
                     >
                       {canUpgradeTaxi
-                        ? `⬆️ طوّر للمستوى ${nextTaxi.level} (${nextTaxi.difficultyLabel}) · ${nextTaxi.upgradeCost.toLocaleString('en-US')} ج.م`
-                        : `تحتاج ${nextTaxi.upgradeCost.toLocaleString('en-US')} ج.م للمستوى ${nextTaxi.level}`}
+                        ? `⬆️ طوّر للمستوى ${nextTaxi.level} (${nextTaxi.difficultyLabel}) · ${formatEgp(nextTaxi.upgradeCost)} ج.م`
+                        : `تحتاج ${formatEgp(nextTaxi.upgradeCost)} ج.م للمستوى ${nextTaxi.level}`}
                     </button>
                   ) : (
                     <span className="px-3 py-1.5 rounded-lg bg-emerald-500/15 border border-emerald-400/35 text-emerald-300 text-xs font-black">
@@ -1056,7 +1147,7 @@ export default function App() {
               {/* 2. Choose or Unlock Alexandria Districts & Ultimate Connected City */}
               <div className="space-y-2">
                 <div className="text-xs font-bold text-slate-200">
-                  اختر المنطقة أو افتح طريق جديد برصيد اللعبة — وعند فتح جميع المناطق الـ ٥ يمكنك ربط الإسكندرية كلها في مدينة واحدة!
+                  اختر المنطقة أو افتح الطرق بالترتيب برصيد اللعبة — وعند فتح جميع المناطق الـ ٥ يمكنك ربط الإسكندرية كلها في مدينة واحدة!
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                   {ALEX_DISTRICTS.map((dist) => {
@@ -1064,8 +1155,8 @@ export default function App() {
                     const active = activeDist.id === dist.id;
                     const baseDistricts = ALEX_DISTRICTS.filter((d) => !d.requiresAllOtherDistricts);
                     const ownedBaseCount = baseDistricts.filter((d) => unlockedDistricts.includes(d.id)).length;
-                    const meetsPrereq = !dist.requiresAllOtherDistricts || ownedBaseCount >= baseDistricts.length;
-                    const canAfford = progress.wallet >= dist.price && meetsPrereq;
+                    const { prereqMet } = getDistrictPrereqStatus(dist.id, unlockedDistricts);
+                    const canAfford = progress.wallet >= dist.price && prereqMet;
                     const isGrand = Boolean(dist.requiresAllOtherDistricts);
                     return (
                       <div
@@ -1099,7 +1190,7 @@ export default function App() {
                           </div>
                           {isGrand && !owned && (
                             <div className="text-[10px] font-black text-emerald-300 pt-0.5">
-                              تقدم فتح المستويات والمناطق: {ownedBaseCount} / {baseDistricts.length} {meetsPrereq ? '✓ جاهز لربط المدينة كلها!' : '· افتح باقي المناطق أولاً'}
+                              تقدم فتح المستويات والمناطق: {ownedBaseCount} / {baseDistricts.length} {prereqMet ? '✓ جاهز لربط المدينة كلها!' : '· افتح المستوى السابق أولاً'}
                             </div>
                           )}
                         </div>
@@ -1121,7 +1212,7 @@ export default function App() {
                             type="button"
                             onClick={() => handleBuyDistrict(dist.id, dist.price)}
                             disabled={!canAfford}
-                            className={`w-full py-1.5 rounded-lg text-xs font-black transition-colors ${
+                            className={`w-full py-1.5 rounded-lg text-xs font-black transition-colors flex items-center justify-center gap-1.5 ${
                               canAfford
                                 ? isGrand
                                   ? 'bg-[#ffd700] hover:bg-amber-300 text-slate-950'
@@ -1129,13 +1220,18 @@ export default function App() {
                                 : 'bg-white/5 text-slate-400 cursor-not-allowed'
                             }`}
                           >
-                            {!meetsPrereq
-                              ? `🔒 افتح جميع المناطق الـ ${baseDistricts.length} أولاً (${ownedBaseCount}/${baseDistricts.length}) · السعر ${dist.price.toLocaleString('en-US')} ج.م`
-                              : canAfford
+                            {!canAfford && <Lock className="w-3.5 h-3.5 shrink-0" />}
+                            <span>
+                              {!prereqMet
                                 ? isGrand
-                                  ? `👑 اربط المدينة كلها الآن! (${dist.price.toLocaleString('en-US')} ج.م)`
-                                  : `🔓 افتح المنطقة الآن (${dist.price.toLocaleString('en-US')} ج.م)`
-                                : `🔒 مقفولة · تُفتح بـ ${dist.price.toLocaleString('en-US')} ج.م`}
+                                  ? `افتح جميع المناطق الـ ${baseDistricts.length} أولاً (${ownedBaseCount}/${baseDistricts.length}) · ${formatEgp(dist.price)} ج.م`
+                                  : `افتح المستوى السابق أولاً · ${formatEgp(dist.price)} ج.م`
+                                : canAfford
+                                  ? isGrand
+                                    ? `👑 اربط المدينة كلها الآن! (${formatEgp(dist.price)} ج.م)`
+                                    : `🔓 افتح المنطقة الآن (${formatEgp(dist.price)} ج.م)`
+                                  : `مقفولة · تُفتح بـ ${formatEgp(dist.price)} ج.م`}
+                            </span>
                           </button>
                         )}
                       </div>
@@ -1572,14 +1668,18 @@ export default function App() {
                       <button
                         type="button"
                         onClick={handleWatchRewardedAd}
-                        disabled={rewardAdBusy}
-                        className="w-full py-3 px-4 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-60 border border-emerald-300 text-slate-950 font-black text-xs sm:text-sm flex items-center justify-center gap-2 shadow-lg transition-colors"
+                        disabled={rewardAdBusy || !rewardQuota.canWatch}
+                        className="w-full py-3 px-4 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-60 disabled:cursor-not-allowed border border-emerald-300 text-slate-950 font-black text-xs sm:text-sm flex items-center justify-center gap-2 shadow-lg transition-colors font-mono tabular-nums"
                       >
                         <Gift className="w-4 h-4 shrink-0" />
                         <span>
                           {rewardAdBusy
                             ? 'جاري تحميل الإعلان...'
-                            : `شاهد إعلان وخد مكافأة (+${ADMOB_CONFIG.rewardAmount} ج.م)`}
+                            : rewardQuota.reason === 'cooldown'
+                              ? `انتظر ${rewardQuota.formattedCooldown} للمكافأة القادمة`
+                              : rewardQuota.reason === 'daily_limit'
+                                ? `تم استهلاك الحد اليومي (${rewardQuota.claimsUsed}/${rewardQuota.maxDailyUses})`
+                                : `شاهد إعلان وخد مكافأة (+${formatEgp(ADMOB_CONFIG.rewardAmount)} ج.م · متبقي ${rewardQuota.remainingDailyUses}/${rewardQuota.maxDailyUses})`}
                         </span>
                       </button>
                       {billingMessage && (

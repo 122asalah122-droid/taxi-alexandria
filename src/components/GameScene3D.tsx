@@ -3,6 +3,7 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import {
   CORNICHE_ROUTE_LENGTH_M,
+  formatEgp,
   GAS_STATIONS,
   GRAND_EXTRA_GAS_STATIONS,
   generateCheckpointInspection,
@@ -7405,7 +7406,7 @@ export const GameScene3D: React.FC<GameScene3DProps> = ({
             </div>
             <div className="rounded-xl bg-slate-900/70 border border-white/10 px-4 py-2.5 flex items-center justify-between text-xs sm:text-sm font-bold">
               <span className="text-slate-300">رصيد محفظتك الحالي:</span>
-              <span className="text-emerald-400 font-mono text-base">{progress.wallet} ج.م</span>
+              <span className="text-emerald-400 font-mono text-base">{formatEgp(progress.wallet)} ج.م</span>
             </div>
             <div className="space-y-2.5">
               {progress.wallet >= outOfFuelUi.fullCost ? (
@@ -7417,7 +7418,7 @@ export const GameScene3D: React.FC<GameScene3DProps> = ({
                   }}
                   className="w-full py-3 rounded-xl bg-emerald-400 hover:bg-emerald-300 active:scale-95 text-slate-950 font-black text-sm sm:text-base transition-transform"
                 >
-                  ⛽ ادفع {outOfFuelUi.fullCost} ج.م وفوّل التانك ١٠٠٪
+                  ⛽ ادفع {formatEgp(outOfFuelUi.fullCost)} ج.م وفوّل التانك ١٠٠٪
                 </button>
               ) : progress.wallet >= 25 ? (
                 <button
@@ -7428,7 +7429,7 @@ export const GameScene3D: React.FC<GameScene3DProps> = ({
                   }}
                   className="w-full py-3 rounded-xl bg-amber-400 hover:bg-amber-300 active:scale-95 text-slate-950 font-black text-sm sm:text-base transition-transform"
                 >
-                  ⛽ ادفع رصيدك ({progress.wallet} ج.م) وفوّل جزئي
+                  ⛽ ادفع رصيدك ({formatEgp(progress.wallet)} ج.م) وفوّل جزئي
                 </button>
               ) : (
                 <div className="px-3 py-2 rounded-xl bg-rose-950/60 border border-rose-400/50 text-rose-200 text-xs font-bold">

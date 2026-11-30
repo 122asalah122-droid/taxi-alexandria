@@ -10,6 +10,7 @@ import {
   Coins,
   Flame,
   Gauge,
+  Gift,
   Lightbulb,
   Lock,
   Moon,
@@ -24,6 +25,7 @@ import {
   Wrench,
   Zap,
 } from 'lucide-react';
+import { ADMOB_CONFIG, RewardedAdQuotaStatus } from '../game/admob';
 import {
   BLING_ACCESSORY_PRICES,
   BODY_PAINT_OPTIONS,
@@ -32,7 +34,9 @@ import {
   DEFAULT_OWNED_MOTO_PARTS,
   ENGINE_SOUND_OPTIONS,
   EXHAUST_OPTIONS,
+  formatEgp,
   getMotoById,
+  getMotoPrereqStatus,
   HORN_SOUND_OPTIONS,
   LED_SIGN_OPTIONS,
   MOTO_MODELS,
@@ -77,6 +81,10 @@ interface MotoGarageScreenProps {
   progress: PlayerProgress;
   atmosphere: AtmosphereMode;
   graphicsMode?: GraphicsMode;
+  adsRemoved?: boolean;
+  rewardAdBusy?: boolean;
+  rewardQuota?: RewardedAdQuotaStatus;
+  onWatchRewardedAd?: () => void;
   onChangeAtmosphere: (mode: AtmosphereMode) => void;
   onSaveTuning: (nextTuning: MotoTuningConfig, newlyPurchasedKeys?: string[], totalCost?: number) => void;
   onSelectMoto: (motoId: RaceBikeId) => void;
@@ -99,6 +107,10 @@ export const MotoGarageScreen: React.FC<MotoGarageScreenProps> = ({
   progress,
   atmosphere,
   graphicsMode = 'auto',
+  adsRemoved = false,
+  rewardAdBusy = false,
+  rewardQuota,
+  onWatchRewardedAd,
   onChangeAtmosphere,
   onSaveTuning,
   onSelectMoto,
@@ -210,7 +222,7 @@ export const MotoGarageScreen: React.FC<MotoGarageScreenProps> = ({
       return;
     }
     if (!canAffordCart) {
-      showToast(`رصيدك غير كافٍ — محتاج ${totalCartCost - progress.wallet} ج.م إضافية`);
+      showToast(`رصيدك غير كافٍ — محتاج ${formatEgp(totalCartCost - progress.wallet)} ج.م إضافية`);
       return;
     }
     soundFX.playDropoff();
@@ -219,7 +231,7 @@ export const MotoGarageScreen: React.FC<MotoGarageScreenProps> = ({
       unownedItems.map((i) => i.key),
       totalCartCost,
     );
-    showToast(`تم الشراء والتركيب بنجاح (-${totalCartCost} ج.م)`);
+    showToast(`تم الشراء والتركيب بنجاح (-${formatEgp(totalCartCost)} ج.م)`);
   };
 
   const handleResetToOwned = () => {
@@ -241,14 +253,24 @@ export const MotoGarageScreen: React.FC<MotoGarageScreenProps> = ({
       onSelectMoto(motoId);
       showToast(`تم تجهيز ${moto.name} (مستوى ${moto.level})`);
     } else {
-      showToast(`معاينة ${moto.name} — يفتح بـ ${moto.price} ج.م`);
+      const { prereqMet } = getMotoPrereqStatus(motoId, unlockedMotos);
+      showToast(
+        prereqMet
+          ? `معاينة ${moto.name} — يفتح بـ ${formatEgp(moto.price)} ج.م`
+          : `معاينة ${moto.name} — افتح المستوى السابق أولاً`,
+      );
     }
   };
 
   const handleBuyMotoModel = (motoId: RaceBikeId, price: number) => {
     const moto = getMotoById(motoId);
+    const { prereqMet } = getMotoPrereqStatus(motoId, unlockedMotos);
+    if (!prereqMet) {
+      showToast('افتح المستوى السابق أولاً قبل شراء هذا المستوى');
+      return;
+    }
     if (progress.wallet < price) {
-      showToast(`محتاج ${price - progress.wallet} ج.م إضافية من الإيراد اليومي`);
+      showToast(`محتاج ${formatEgp(price - progress.wallet)} ج.م إضافية من الإيراد اليومي`);
       return;
     }
     soundFX.playDropoff();
@@ -270,7 +292,7 @@ export const MotoGarageScreen: React.FC<MotoGarageScreenProps> = ({
     if (curLvl >= info.maxLevel) return;
     const cost = info.costs[curLvl];
     if (progress.wallet < cost) {
-      showToast(`محتاج ${cost - progress.wallet} ج.م لترقية السرعة للمستوى ${curLvl + 1}`);
+      showToast(`محتاج ${formatEgp(cost - progress.wallet)} ج.م لترقية السرعة للمستوى ${curLvl + 1}`);
       return;
     }
     soundFX.playDropoff();
@@ -964,7 +986,7 @@ export const MotoGarageScreen: React.FC<MotoGarageScreenProps> = ({
               {!owned && (
                 <div className="text-[10px] font-bold text-amber-300 whitespace-nowrap flex items-center gap-0.5">
                   <Lock className="w-2.5 h-2.5" />
-                  <span>{opt.price} ج.م</span>
+                  <span>{formatEgp(opt.price)} ج.م</span>
                 </div>
               )}
             </div>
@@ -1000,7 +1022,7 @@ export const MotoGarageScreen: React.FC<MotoGarageScreenProps> = ({
       {/* TOP COMPACT HEADER BAR (Solid dark obsidian — ZERO backdrop-blur over WebGL) */}
       <header className="absolute top-0 inset-x-0 z-20 pointer-events-none p-2.5 sm:p-4 flex flex-wrap items-center justify-between gap-2">
         {/* Right: Back + Title + Wallet */}
-        <div className="pointer-events-auto flex items-center gap-2">
+        <div className="pointer-events-auto flex items-center gap-2 flex-wrap">
           <button
             type="button"
             onClick={onBackToMenu}
@@ -1023,14 +1045,34 @@ export const MotoGarageScreen: React.FC<MotoGarageScreenProps> = ({
             <div className="h-6 w-px bg-white/10 hidden sm:block" />
             <div className="flex items-center gap-1 text-amber-300 font-black text-xs sm:text-sm whitespace-nowrap font-mono tabular-nums">
               <Coins className="w-4 h-4 text-amber-400" />
-              <span>{progress.wallet} ج.م</span>
+              <span>{formatEgp(progress.wallet)} ج.م</span>
             </div>
             <div className="h-6 w-px bg-white/10 hidden md:block" />
             <div className="hidden md:flex items-center gap-1 text-emerald-300 font-black text-xs whitespace-nowrap font-mono tabular-nums">
               <TrendingUp className="w-3.5 h-3.5 text-emerald-400" />
-              <span>إيراد اليوم: {progress.dailyEarnings ?? 0} ج.م</span>
+              <span>إيراد اليوم: {formatEgp(progress.dailyEarnings ?? 0)} ج.م</span>
             </div>
           </div>
+
+          {!adsRemoved && onWatchRewardedAd && rewardQuota && (
+            <button
+              type="button"
+              onClick={onWatchRewardedAd}
+              disabled={rewardAdBusy || !rewardQuota.canWatch}
+              className="min-h-[44px] px-3 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-60 disabled:cursor-not-allowed border border-emerald-300 text-slate-950 font-black text-xs flex items-center gap-1.5 whitespace-nowrap shrink-0 font-mono tabular-nums"
+            >
+              <Gift className="w-3.5 h-3.5 shrink-0" />
+              <span>
+                {rewardAdBusy
+                  ? 'جاري...'
+                  : rewardQuota.reason === 'cooldown'
+                    ? rewardQuota.formattedCooldown
+                    : rewardQuota.reason === 'daily_limit'
+                      ? `الحد (${rewardQuota.claimsUsed}/${rewardQuota.maxDailyUses})`
+                      : `+${formatEgp(ADMOB_CONFIG.rewardAmount)} ج.م (${rewardQuota.remainingDailyUses}/${rewardQuota.maxDailyUses})`}
+              </span>
+            </button>
+          )}
         </div>
 
         {/* Left: Bike Switcher + Day/Night Toggle + Rev Engine Test */}
@@ -1249,7 +1291,7 @@ export const MotoGarageScreen: React.FC<MotoGarageScreenProps> = ({
                           <span>
                             {isMax
                               ? 'أقصى سرعة (مستوى 7)'
-                              : `طوّر للمستوى ${engLvl + 1} (${nextCost} ج.م)`}
+                              : `طوّر للمستوى ${engLvl + 1} (${formatEgp(nextCost)} ج.م)`}
                           </span>
                         </button>
                       </div>
@@ -1262,7 +1304,8 @@ export const MotoGarageScreen: React.FC<MotoGarageScreenProps> = ({
                       const isUnlocked = unlockedMotos.includes(moto.id);
                       const isActive = activeMotoId === moto.id;
                       const isPreview = previewMotoId === moto.id;
-                      const canAfford = progress.wallet >= moto.price;
+                      const { prereqMet } = getMotoPrereqStatus(moto.id, unlockedMotos);
+                      const canAfford = prereqMet && progress.wallet >= moto.price;
                       const totalSpeed = moto.topSpeedKmh + progress.upgrades.engine * 4;
 
                       return (
@@ -1328,18 +1371,21 @@ export const MotoGarageScreen: React.FC<MotoGarageScreenProps> = ({
                           ) : (
                             <button
                               type="button"
+                              disabled={!prereqMet}
                               onClick={() => handleBuyMotoModel(moto.id, moto.price)}
                               className={`w-full min-h-[34px] rounded-lg text-[11px] font-black flex items-center justify-center gap-1 ${
                                 canAfford
                                   ? 'bg-amber-400 hover:bg-amber-300 text-slate-950'
-                                  : 'bg-white/5 text-slate-400'
+                                  : 'bg-white/5 text-slate-400 cursor-not-allowed'
                               }`}
                             >
-                              <Lock className="w-3 h-3" />
+                              <Lock className="w-3 h-3 shrink-0" />
                               <span>
-                                {canAfford
-                                  ? `فتح وشراء (${moto.price.toLocaleString('en-US')} ج.م)`
-                                  : `يفتح بـ ${moto.price.toLocaleString('en-US')} ج.م`}
+                                {!prereqMet
+                                  ? `افتح المستوى السابق أولاً (${formatEgp(moto.price)} ج.م)`
+                                  : canAfford
+                                    ? `فتح وشراء (${formatEgp(moto.price)} ج.م)`
+                                    : `يفتح بـ ${formatEgp(moto.price)} ج.م`}
                               </span>
                             </button>
                           )}
@@ -1407,7 +1453,7 @@ export const MotoGarageScreen: React.FC<MotoGarageScreenProps> = ({
                       <div className="flex items-center gap-1.5 shrink-0">
                         {!isPartOwned('strobes:on', BLING_ACCESSORY_PRICES.strobes) && (
                           <span className="text-[10px] font-black text-amber-300">
-                            {BLING_ACCESSORY_PRICES.strobes} ج.م
+                            {formatEgp(BLING_ACCESSORY_PRICES.strobes)} ج.م
                           </span>
                         )}
                         <span
@@ -1480,7 +1526,7 @@ export const MotoGarageScreen: React.FC<MotoGarageScreenProps> = ({
                           >
                             <div className="text-xs font-black">{fin.label}</div>
                             <div className="text-[10px] text-slate-400">
-                              {owned ? fin.subtitle : `${fin.price} ج.م`}
+                              {owned ? fin.subtitle : `${formatEgp(fin.price)} ج.م`}
                             </div>
                           </button>
                         );
@@ -1570,7 +1616,7 @@ export const MotoGarageScreen: React.FC<MotoGarageScreenProps> = ({
                             {owned ? (
                               <span className="text-[10px] font-extrabold text-emerald-300">مملوك</span>
                             ) : (
-                              <span className="text-[10px] font-black text-amber-300">{ex.price} ج.م</span>
+                              <span className="text-[10px] font-black text-amber-300">{formatEgp(ex.price)} ج.م</span>
                             )}
                           </div>
                           <div className="text-[10px] text-slate-400 mt-1">{ex.sparkDesc}</div>
@@ -1627,7 +1673,7 @@ export const MotoGarageScreen: React.FC<MotoGarageScreenProps> = ({
                               active ? 'bg-amber-400 text-slate-950' : 'bg-white/10 text-slate-300'
                             }`}
                           >
-                            {active ? 'مُركّب' : owned ? 'تركيب' : `${item.price} ج.م`}
+                            {active ? 'مُركّب' : owned ? 'تركيب' : `${formatEgp(item.price)} ج.م`}
                           </span>
                         </div>
                         <div className="text-[10px] text-slate-400">{item.desc}</div>
@@ -1710,7 +1756,7 @@ export const MotoGarageScreen: React.FC<MotoGarageScreenProps> = ({
                           >
                             <div className="text-[11px] font-black leading-snug">{horn.label}</div>
                             <div className="text-[10px] mt-0.5 text-amber-300 font-bold">
-                              {owned ? 'مملوك' : `${horn.price} ج.م`}
+                              {owned ? 'مملوك' : `${formatEgp(horn.price)} ج.م`}
                             </div>
                           </button>
                         );
@@ -1727,7 +1773,7 @@ export const MotoGarageScreen: React.FC<MotoGarageScreenProps> = ({
                 <>
                   <div className="flex items-center gap-2 min-w-0">
                     <div className="text-xs font-extrabold text-amber-300 whitespace-nowrap">
-                      معاينة ({unownedItems.length} قطع): {totalCartCost} ج.م
+                      معاينة ({unownedItems.length} قطع): {formatEgp(totalCartCost)} ج.م
                     </div>
                     <button
                       type="button"
@@ -1750,7 +1796,7 @@ export const MotoGarageScreen: React.FC<MotoGarageScreenProps> = ({
                       }`}
                     >
                       <Coins className="w-4 h-4" />
-                      <span>تركيب التعديل ({totalCartCost} ج.م)</span>
+                      <span>تركيب التعديل ({formatEgp(totalCartCost)} ج.م)</span>
                     </button>
                     <button
                       type="button"

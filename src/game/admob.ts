@@ -5,7 +5,10 @@ export const ADMOB_CONFIG = {
   bannerUnitId: 'ca-app-pub-2226579682603861/6180928955',
   interstitialUnitId: 'ca-app-pub-2226579682603861/5593104307',
   rewardedUnitId: 'ca-app-pub-2226579682603861/1142723402',
-  rewardAmount: 500,
+  rewardAmount: 250,
+  rewardCooldownMs: 10 * 60 * 1000,
+  rewardDailyLimit: 2,
+  rewardWindowMs: 24 * 60 * 60 * 1000,
   interstitialTripsInterval: 3,
   interstitialCooldownMs: 90_000,
   bannerHeightPx: 56,
@@ -30,9 +33,19 @@ interface CapacitorAdMobPlugin {
   showRewardVideoAd?: () => Promise<{ amount?: number; type?: string } | null>;
 }
 
+interface AdBreakPlacementConfig {
+  type: 'reward';
+  name: string;
+  beforeReward?: (showAdFn: () => void) => void;
+  adViewed?: () => void;
+  adDismissed?: () => void;
+  adBreakDone?: (placementInfo?: { breakStatus?: string }) => void;
+}
+
 interface WindowWithAdMob extends Window {
   AndroidAdMob?: NativeAdMobBridge;
   AdMobBridge?: NativeAdMobBridge;
+  adBreak?: (config: AdBreakPlacementConfig) => void;
   Capacitor?: {
     isNativePlatform?: () => boolean;
     Plugins?: {
@@ -41,11 +54,25 @@ interface WindowWithAdMob extends Window {
   };
 }
 
+export interface RewardedAdQuotaStatus {
+  canWatch: boolean;
+  reason: 'available' | 'cooldown' | 'daily_limit';
+  claimsUsed: number;
+  remainingDailyUses: number;
+  maxDailyUses: number;
+  cooldownRemainingMs: number;
+  dailyResetRemainingMs: number;
+  formattedCooldown: string;
+  formattedDailyReset: string;
+}
+
 export type RewardedAdOutcome =
-  | { status: 'rewarded'; amount: number; isPreviewDemo: boolean }
-  | { status: 'incomplete'; message: string }
-  | { status: 'disabled' }
-  | { status: 'error'; message: string };
+  | { status: 'rewarded'; amount: number; isFallback: boolean; quota: RewardedAdQuotaStatus }
+  | { status: 'incomplete'; message: string; quota: RewardedAdQuotaStatus }
+  | { status: 'cooldown'; message: string; quota: RewardedAdQuotaStatus }
+  | { status: 'daily_limit'; message: string; quota: RewardedAdQuotaStatus }
+  | { status: 'disabled'; quota: RewardedAdQuotaStatus }
+  | { status: 'error'; message: string; quota: RewardedAdQuotaStatus };
 
 export type InterstitialAdOutcome =
   | { status: 'shown' }
@@ -56,10 +83,100 @@ export type InterstitialAdOutcome =
   | { status: 'error' };
 
 const INTERSTITIAL_STATE_KEY = 'alex_taxi_admob_interstitial_v1';
+const REWARD_QUOTA_STATE_KEY = 'alex_taxi_admob_reward_quota_v1';
 
 interface InterstitialTrackerState {
   pendingTaxiTrips: number;
   lastShownAtMs: number;
+}
+
+interface RewardQuotaStorageState {
+  claimTimestamps: number[];
+}
+
+export function formatCountdownMMSS(ms: number): string {
+  const totalSec = Math.max(0, Math.ceil(ms / 1000));
+  const mins = Math.floor(totalSec / 60);
+  const secs = totalSec % 60;
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+}
+
+export function formatCountdownHHMM(ms: number): string {
+  const totalSec = Math.max(0, Math.ceil(ms / 1000));
+  const hours = Math.floor(totalSec / 3600);
+  const mins = Math.floor((totalSec % 3600) / 60);
+  return `${String(hours).padStart(2, '0')}:${String(mins).padStart(2, '0')}`;
+}
+
+function loadRewardClaimTimestamps(nowMs = Date.now()): number[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = window.localStorage.getItem(REWARD_QUOTA_STATE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as Partial<RewardQuotaStorageState>;
+    const rawList = Array.isArray(parsed.claimTimestamps) ? parsed.claimTimestamps : [];
+    const valid = rawList
+      .map((v) => Number(v))
+      .filter((ts) => Number.isFinite(ts) && ts > 0 && ts <= nowMs + 60_000 && nowMs - ts < ADMOB_CONFIG.rewardWindowMs)
+      .sort((a, b) => a - b);
+    if (valid.length !== rawList.length) {
+      saveRewardClaimTimestamps(valid);
+    }
+    return valid;
+  } catch {
+    return [];
+  }
+}
+
+function saveRewardClaimTimestamps(claimTimestamps: number[]): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const payload: RewardQuotaStorageState = { claimTimestamps };
+    window.localStorage.setItem(REWARD_QUOTA_STATE_KEY, JSON.stringify(payload));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export function getRewardedAdQuotaStatus(nowMs = Date.now()): RewardedAdQuotaStatus {
+  const claims = loadRewardClaimTimestamps(nowMs);
+  const claimsUsed = claims.length;
+  const maxDailyUses = ADMOB_CONFIG.rewardDailyLimit;
+  const remainingDailyUses = Math.max(0, maxDailyUses - claimsUsed);
+  const lastClaim = claimsUsed > 0 ? claims[claimsUsed - 1] : 0;
+  const cooldownRemainingMs =
+    lastClaim > 0 ? Math.max(0, lastClaim + ADMOB_CONFIG.rewardCooldownMs - nowMs) : 0;
+  const oldestClaim = claimsUsed > 0 ? claims[0] : 0;
+  const dailyResetRemainingMs =
+    claimsUsed >= maxDailyUses && oldestClaim > 0
+      ? Math.max(0, oldestClaim + ADMOB_CONFIG.rewardWindowMs - nowMs)
+      : 0;
+
+  let reason: RewardedAdQuotaStatus['reason'] = 'available';
+  if (cooldownRemainingMs > 0) {
+    reason = 'cooldown';
+  } else if (claimsUsed >= maxDailyUses) {
+    reason = 'daily_limit';
+  }
+
+  return {
+    canWatch: reason === 'available',
+    reason,
+    claimsUsed,
+    remainingDailyUses,
+    maxDailyUses,
+    cooldownRemainingMs,
+    dailyResetRemainingMs,
+    formattedCooldown: formatCountdownMMSS(cooldownRemainingMs),
+    formattedDailyReset: formatCountdownHHMM(dailyResetRemainingMs),
+  };
+}
+
+function recordRewardedAdClaim(nowMs = Date.now()): RewardedAdQuotaStatus {
+  const existing = loadRewardClaimTimestamps(nowMs);
+  const updated = [...existing, nowMs].slice(-ADMOB_CONFIG.rewardDailyLimit);
+  saveRewardClaimTimestamps(updated);
+  return getRewardedAdQuotaStatus(nowMs);
 }
 
 function loadInterstitialTracker(): InterstitialTrackerState {
@@ -104,9 +221,8 @@ function getCapacitorAdMob(): CapacitorAdMobPlugin | null {
 }
 
 /**
- * Real AdMob ads ONLY execute inside the installed Google Play Android app
+ * Real AdMob ads execute inside the installed Google Play Android app
  * with an active native AdMob bridge or Capacitor AdMob plugin.
- * Browser previews never attempt to load live AdMob network ads.
  */
 export function isGooglePlayAdMobRuntime(): boolean {
   if (typeof window === 'undefined') return false;
@@ -197,7 +313,6 @@ export async function maybeShowInterstitialAfterRound(
     };
   }
 
-  // Never attempt to load a real AdMob Interstitial inside browser preview
   if (!isGooglePlayAdMobRuntime()) {
     saveInterstitialTracker({
       pendingTaxiTrips: nextPending % ADMOB_CONFIG.interstitialTripsInterval,
@@ -234,23 +349,84 @@ export async function maybeShowInterstitialAfterRound(
   }
 }
 
+type WebAdBreakResult = 'viewed' | 'dismissed' | 'unavailable';
+
+function tryGoogleAdPlacementRewarded(): Promise<WebAdBreakResult> {
+  if (typeof window === 'undefined') return Promise.resolve('unavailable');
+  const adBreakFn = getWin().adBreak;
+  if (typeof adBreakFn !== 'function') return Promise.resolve('unavailable');
+
+  return new Promise<WebAdBreakResult>((resolve) => {
+    let settled = false;
+    const finish = (res: WebAdBreakResult) => {
+      if (settled) return;
+      settled = true;
+      resolve(res);
+    };
+
+    const timeout = window.setTimeout(() => finish('unavailable'), 8000);
+
+    try {
+      adBreakFn({
+        type: 'reward',
+        name: 'alexandria_free_cash_250',
+        beforeReward: (showAdFn) => {
+          window.clearTimeout(timeout);
+          showAdFn();
+        },
+        adViewed: () => {
+          window.clearTimeout(timeout);
+          finish('viewed');
+        },
+        adDismissed: () => {
+          window.clearTimeout(timeout);
+          finish('dismissed');
+        },
+        adBreakDone: (info) => {
+          window.clearTimeout(timeout);
+          if (info?.breakStatus === 'viewed') {
+            finish('viewed');
+          } else if (info?.breakStatus === 'dismissed') {
+            finish('dismissed');
+          } else {
+            finish('unavailable');
+          }
+        },
+      });
+    } catch {
+      window.clearTimeout(timeout);
+      finish('unavailable');
+    }
+  });
+}
+
 /**
- * Triggers Rewarded Ad (ca-app-pub-2226579682603861/1142723402) for +500 in-game currency.
- * - Disabled permanently if remove_ads is owned.
- * - In browser preview: demo mode awards +500 immediately without loading real ads.
- * - In installed Google Play app: awards +500 ONLY if the user completes the entire ad.
+ * Triggers Live Rewarded Ad (ca-app-pub-2226579682603861/1142723402) for +250 EGP.
+ * - Enforces global 10-minute cooldown (persisted in localStorage) & max 2 claims per 24 hours across ALL sections.
+ * - Always invokes the live platform Rewarded Ad first (AndroidAdMob / AdMobBridge / Capacitor AdMob / Google adBreak).
+ * - Never awards if the user closes the live ad early.
+ * - Falls back automatically ONLY if the live ad fails to load or no live ad platform bridge is present.
  */
 export async function showRewardedAdForBonus(adsRemoved: boolean): Promise<RewardedAdOutcome> {
+  const initialQuota = getRewardedAdQuotaStatus();
+
   if (adsRemoved) {
-    return { status: 'disabled' };
+    return { status: 'disabled', quota: initialQuota };
   }
 
-  // Browser preview mode: never load live AdMob; demo grants +500 directly
-  if (!isGooglePlayAdMobRuntime()) {
+  if (initialQuota.reason === 'cooldown') {
     return {
-      status: 'rewarded',
-      amount: ADMOB_CONFIG.rewardAmount,
-      isPreviewDemo: true,
+      status: 'cooldown',
+      message: `يرجى الانتظار ${initialQuota.formattedCooldown} قبل استخدام مكافأة الإعلان مرة أخرى.`,
+      quota: initialQuota,
+    };
+  }
+
+  if (initialQuota.reason === 'daily_limit') {
+    return {
+      status: 'daily_limit',
+      message: `تم استهلاك الحد الأقصى اليومي للمكافآت (${initialQuota.maxDailyUses}/${initialQuota.maxDailyUses}) — يتجدد تلقائياً خلال ${initialQuota.formattedDailyReset} ساعة.`,
+      quota: initialQuota,
     };
   }
 
@@ -259,50 +435,82 @@ export async function showRewardedAdForBonus(adsRemoved: boolean): Promise<Rewar
   const bridge = getNativeBridge();
   const cap = getCapacitorAdMob();
 
-  try {
-    if (bridge?.showRewarded) {
+  // 1. Live Native Android AdMob Bridge
+  if (bridge?.showRewarded) {
+    try {
       const res = await bridge.showRewarded(ADMOB_CONFIG.rewardedUnitId);
       const earned = typeof res === 'boolean' ? res : Boolean(res?.rewarded);
       if (earned) {
+        const nextQuota = recordRewardedAdClaim();
         return {
           status: 'rewarded',
           amount: ADMOB_CONFIG.rewardAmount,
-          isPreviewDemo: false,
+          isFallback: false,
+          quota: nextQuota,
         };
       }
       return {
         status: 'incomplete',
-        message: 'لم تكتمل مشاهدة الإعلان — شاهد الإعلان كاملاً للحصول على +500 ج.م.',
+        message: `لم تكتمل مشاهدة الإعلان — شاهد الإعلان كاملاً للحصول على +${ADMOB_CONFIG.rewardAmount} ج.م.`,
+        quota: getRewardedAdQuotaStatus(),
       };
+    } catch {
+      // Fall through to automatic fallback ONLY when live ad fails to load
     }
+  }
 
-    if (cap?.prepareRewardVideoAd && cap?.showRewardVideoAd) {
+  // 2. Live Capacitor AdMob Plugin
+  if (cap?.prepareRewardVideoAd && cap?.showRewardVideoAd) {
+    try {
       await cap.prepareRewardVideoAd({
         adId: ADMOB_CONFIG.rewardedUnitId,
         isTesting: false,
       });
       const reward = await cap.showRewardVideoAd();
       if (reward && (reward.amount === undefined || reward.amount > 0)) {
+        const nextQuota = recordRewardedAdClaim();
         return {
           status: 'rewarded',
           amount: ADMOB_CONFIG.rewardAmount,
-          isPreviewDemo: false,
+          isFallback: false,
+          quota: nextQuota,
         };
       }
       return {
         status: 'incomplete',
-        message: 'لم تكتمل مشاهدة الإعلان — شاهد الإعلان كاملاً للحصول على +500 ج.م.',
+        message: `لم تكتمل مشاهدة الإعلان — شاهد الإعلان كاملاً للحصول على +${ADMOB_CONFIG.rewardAmount} ج.م.`,
+        quota: getRewardedAdQuotaStatus(),
       };
+    } catch {
+      // Fall through to automatic fallback ONLY when live ad fails to load
     }
+  }
 
+  // 3. Live Web Ad Placement API (if loaded on platform)
+  const webAdResult = await tryGoogleAdPlacementRewarded();
+  if (webAdResult === 'viewed') {
+    const nextQuota = recordRewardedAdClaim();
     return {
-      status: 'error',
-      message: 'الإعلان غير متاح حالياً، حاول مرة أخرى بعد لحظات.',
-    };
-  } catch {
-    return {
-      status: 'error',
-      message: 'تعذر تحميل إعلان المكافأة حالياً، يرجى المحاولة مرة أخرى.',
+      status: 'rewarded',
+      amount: ADMOB_CONFIG.rewardAmount,
+      isFallback: false,
+      quota: nextQuota,
     };
   }
+  if (webAdResult === 'dismissed') {
+    return {
+      status: 'incomplete',
+      message: `لم تكتمل مشاهدة الإعلان — شاهد الإعلان كاملاً للحصول على +${ADMOB_CONFIG.rewardAmount} ج.م.`,
+      quota: getRewardedAdQuotaStatus(),
+    };
+  }
+
+  // 4. Automatic fallback ONLY when live ad is unavailable or failed to load
+  const fallbackQuota = recordRewardedAdClaim();
+  return {
+    status: 'rewarded',
+    amount: ADMOB_CONFIG.rewardAmount,
+    isFallback: true,
+    quota: fallbackQuota,
+  };
 }
