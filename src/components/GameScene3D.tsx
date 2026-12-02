@@ -260,6 +260,15 @@ export const GameScene3D: React.FC<GameScene3DProps> = ({
     fullCost: number;
     wallet: number;
   } | null>(null);
+  const [redLightChaseUi, setRedLightChaseUi] = useState<{
+    phase: 'chasing' | 'pulling_over' | 'stopped';
+    distM: number;
+    stopPct: number;
+    fineAmount: number;
+  } | null>(null);
+  const [finePaidBannerUi, setFinePaidBannerUi] = useState<string | null>(null);
+  const [signalAlertUi, setSignalAlertUi] = useState<'red' | 'yellow' | null>(null);
+  const policeFlashOverlayRef = useRef<HTMLDivElement | null>(null);
   const [checkpointSubPhaseUi, setCheckpointSubPhaseUi] = useState<'duty' | 'chase'>('duty');
   const [fleeingInfoUi, setFleeingInfoUi] = useState<{
     plate: string;
@@ -365,6 +374,7 @@ export const GameScene3D: React.FC<GameScene3DProps> = ({
   const refuelTriggerRef = useRef<() => void>(() => {});
   const emergencyRefuelTriggerRef = useRef<() => void>(() => {});
   const giveUpOutOfFuelTriggerRef = useRef<() => void>(() => {});
+  const payRedLightFineTriggerRef = useRef<() => void>(() => {});
   const stopViolatorTriggerRef = useRef<() => void>(() => {});
   const checkpointDecisionRef = useRef<
     (action: 'signal_stop' | 'pass' | 'ask_license' | 'inspect_trunk' | 'chase_intercept' | 'finish') => void
@@ -404,10 +414,12 @@ export const GameScene3D: React.FC<GameScene3DProps> = ({
     } else {
       soundFX.stopSeaAmbience();
       soundFX.stopEngineLoop();
+      soundFX.stopPoliceChaseSiren();
     }
     return () => {
       soundFX.stopSeaAmbience();
       soundFX.stopEngineLoop();
+      soundFX.stopPoliceChaseSiren();
     };
   }, [gameState, mode, checkpointSubPhaseUi, progress.selectedDistrictId]);
 
@@ -3391,6 +3403,41 @@ export const GameScene3D: React.FC<GameScene3DProps> = ({
     let checkpointBlueLight: THREE.PointLight | null = null;
     const checkpointTeammates: ReturnType<typeof modelFactory.buildTeammateOfficerRig>[] = [];
 
+    const isRedLightPoliceMode =
+      mode === 'taxi_classic' || mode === 'superhero' || mode === 'motorcycle';
+    const RED_LIGHT_FINE_EGP = 500;
+    const redLightPoliceRig: VehicleRig | null = isRedLightPoliceMode
+      ? modelFactory.buildTrafficVehicle('police', 0xffffff)
+      : null;
+    let redLightStrobeRedMat: THREE.MeshBasicMaterial | null = null;
+    let redLightStrobeBlueMat: THREE.MeshBasicMaterial | null = null;
+    let redLightStrobePointLight: THREE.PointLight | null = null;
+    if (redLightPoliceRig) {
+      redLightStrobeRedMat = new THREE.MeshBasicMaterial({
+        color: 0xff2b3d,
+        transparent: true,
+        opacity: 0.92,
+      });
+      redLightStrobeBlueMat = new THREE.MeshBasicMaterial({
+        color: 0x3b82f6,
+        transparent: true,
+        opacity: 0.2,
+      });
+      const strobeDomeGeo = new THREE.SphereGeometry(0.24, 10, 8);
+      const redDome = new THREE.Mesh(strobeDomeGeo, redLightStrobeRedMat);
+      redDome.position.set(-0.29, 1.54, 0.1);
+      const blueDome = new THREE.Mesh(strobeDomeGeo, redLightStrobeBlueMat);
+      blueDome.position.set(0.29, 1.54, 0.1);
+      redLightPoliceRig.group.add(redDome, blueDome);
+      if (!isMobileDevice) {
+        redLightStrobePointLight = new THREE.PointLight(0xff2b3d, 0, 22, 1.6);
+        redLightStrobePointLight.position.set(0, 2.25, 0.1);
+        redLightPoliceRig.group.add(redLightStrobePointLight);
+      }
+      redLightPoliceRig.group.visible = false;
+      scene.add(redLightPoliceRig.group);
+    }
+
     if (playerRig) {
       playerRig.group.position.set(getRoadCenterX(0) + FORWARD_LANE_XS[1], 0, 0);
       scene.add(playerRig.group);
@@ -3848,6 +3895,17 @@ export const GameScene3D: React.FC<GameScene3DProps> = ({
         marker: THREE.Mesh;
         weaveTimer: number;
       } | null,
+      redLightChase: null as {
+        phase: 'chasing' | 'pulling_over' | 'stopped' | 'departing';
+        z: number;
+        laneOffset: number;
+        speedKmh: number;
+        travelDir: -1 | 1;
+        stopProgress: number;
+        departTimer: number;
+        fineAmount: number;
+      } | null,
+      finePaidBannerTimer: 0,
       lastZoneTitle: activeTrack ? activeTrack.name : activeStreetZones[0].title,
       streetBannerTimer: isRaceMode ? 2.4 : 3.2,
       toastMessage:
@@ -4182,7 +4240,10 @@ export const GameScene3D: React.FC<GameScene3DProps> = ({
       if (sim.ended) return;
       sim.ended = true;
       setCountdownUi(null);
+      setRedLightChaseUi(null);
+      setSignalAlertUi(null);
       soundFX.stopSeaAmbience();
+      soundFX.stopPoliceChaseSiren();
       if (fellDuringStunt) {
         soundFX.playCrash();
         soundFX.playGameOver();
@@ -4986,6 +5047,38 @@ export const GameScene3D: React.FC<GameScene3DProps> = ({
       finishRun('خلص البنزين! عدّي على أي بنزينة على اليمين أو الشمال وادفع وفوّل التانك.');
     };
 
+    setRedLightChaseUi(null);
+    setFinePaidBannerUi(null);
+    setSignalAlertUi(null);
+    if (policeFlashOverlayRef.current) {
+      policeFlashOverlayRef.current.style.opacity = '0';
+    }
+
+    payRedLightFineTriggerRef.current = () => {
+      const chase = sim.redLightChase;
+      if (!chase || chase.phase !== 'stopped') return;
+      const fine = chase.fineAmount;
+      const liveWallet = walletRef.current;
+      onSpendMoneyRef.current?.(fine);
+      walletRef.current = Math.max(0, liveWallet - fine);
+      sim.earnings = Math.max(0, sim.earnings - fine);
+      soundFX.stopPoliceChaseSiren();
+      soundFX.playFinePaid();
+
+      chase.phase = 'departing';
+      chase.departTimer = 0;
+      chase.speedKmh = 72;
+      setRedLightChaseUi(null);
+      if (policeFlashOverlayRef.current) {
+        policeFlashOverlayRef.current.style.opacity = '0';
+      }
+      const msg = `تم دفع مخالفة كسر الإشارة (-${formatEgp(fine)} ج.م) — التزم بالإشارة الحمراء!`;
+      sim.finePaidBannerTimer = 3.2;
+      setFinePaidBannerUi(msg);
+      showToast(msg, 3.2);
+      syncHud();
+    };
+
     let mobileAnimFrame = 0;
     const stepSimulation = (dt: number) => {
       const elapsed = clock.elapsedTime;
@@ -5505,7 +5598,10 @@ export const GameScene3D: React.FC<GameScene3DProps> = ({
       const gasActive = keys.up || (autoGas && !keys.down && !reverseActive);
 
       // Exciting Turbo Boost (charged via Near Misses, VIP Deliveries & Coins)
-      const wantsTurbo = keys.turbo && !keys.down && !reverseActive && !sim.outOfFuel && sim.speedKmh >= 8;
+      const policeForcedStop =
+        sim.redLightChase?.phase === 'pulling_over' || sim.redLightChase?.phase === 'stopped';
+      const wantsTurbo =
+        keys.turbo && !keys.down && !reverseActive && !sim.outOfFuel && !policeForcedStop && sim.speedKmh >= 8;
       if (wantsTurbo && (sim.turboActive ? sim.turboCharge > 1 : sim.turboCharge >= 18)) {
         if (!sim.turboActive) {
           soundFX.playBeep(740, 0.12, 0.14);
@@ -5547,7 +5643,23 @@ export const GameScene3D: React.FC<GameScene3DProps> = ({
 
       let targetPitch = 0;
       let targetNoseDive = 0;
-      if (sim.outOfFuel) {
+      if (sim.redLightChase?.phase === 'stopped') {
+        sim.speedKmh = 0;
+        sim.wasMoving = false;
+      } else if (sim.redLightChase?.phase === 'pulling_over') {
+        const pullBrake = Math.max(brakeRate * 1.15, 110);
+        if (sim.speedKmh > 0) {
+          sim.speedKmh = Math.max(0, sim.speedKmh - pullBrake * dt);
+          targetPitch = sim.speedKmh > 3 ? -0.07 : 0;
+          targetNoseDive = sim.speedKmh > 3 ? -0.05 : 0;
+        } else if (sim.speedKmh < 0) {
+          sim.speedKmh = Math.min(0, sim.speedKmh + pullBrake * dt);
+        }
+        if (Math.abs(sim.speedKmh) <= 2.2) {
+          sim.speedKmh = 0;
+          sim.wasMoving = false;
+        }
+      } else if (sim.outOfFuel) {
         if (sim.speedKmh > 0) {
           sim.speedKmh = Math.max(0, sim.speedKmh - 26 * dt);
         } else if (sim.speedKmh < 0) {
@@ -5981,23 +6093,60 @@ export const GameScene3D: React.FC<GameScene3DProps> = ({
       // Red-light check (Police patrol & Police Chase immune to red lights when siren is on!)
       sim.signalWarning = null;
       for (const sig of signals) {
-        const distAhead = sim.z - sig.z;
+        const distAhead = (sim.z - sig.z) * -sim.travelDir;
         if (distAhead > 0 && distAhead < 85) {
           sim.signalWarning = sig.state;
         }
+        if (sig.violated && Math.abs(sim.z - sig.z) > 130) {
+          sig.violated = false;
+        }
+        const crossedStopLine =
+          (sim.travelDir === -1 && prevZ > sig.z + 4 && sim.z <= sig.z + 4) ||
+          (sim.travelDir === 1 && prevZ < sig.z - 4 && sim.z >= sig.z - 4);
         if (
           !((mode === 'police_patrol' || isCheckpointMode) && sirenActiveRef.current) &&
           !sig.violated &&
-          prevZ > sig.z + 4 &&
-          sim.z <= sig.z + 4 &&
+          crossedStopLine &&
           sig.state === 'red' &&
-          sim.speedKmh > 18
+          Math.abs(sim.speedKmh) > 16
         ) {
           sig.violated = true;
           soundFX.playWhistle();
-          soundFX.playPoliceSiren();
-          sim.earnings = Math.max(0, sim.earnings - 25);
-          showToast('صفارة المرور! كسرت إشارة حمراء (-٢٥ ج.م مخالفة)', 3.2);
+          if (isRedLightPoliceMode && redLightPoliceRig) {
+            if (!sim.redLightChase || sim.redLightChase.phase === 'departing') {
+              const lanePool = sim.travelDir === -1 ? FORWARD_LANE_XS : ONCOMING_LANE_XS;
+              const adjLane =
+                lanePool.find((lx) => Math.abs(lx - sim.laneOffset) >= 2.2) ??
+                (sim.laneOffset > 0 ? sim.laneOffset - 3.1 : sim.laneOffset + 3.1);
+              const spawnZ = sim.z - sim.travelDir * 24;
+              sim.redLightChase = {
+                phase: 'chasing',
+                z: spawnZ,
+                laneOffset: adjLane,
+                speedKmh: Math.max(Math.abs(sim.speedKmh) + 32, 84),
+                travelDir: sim.travelDir,
+                stopProgress: 0,
+                departTimer: 0,
+                fineAmount: RED_LIGHT_FINE_EGP,
+              };
+              redLightPoliceRig.group.visible = true;
+              soundFX.startPoliceChaseSiren();
+              setRedLightChaseUi({
+                phase: 'chasing',
+                distM: 24,
+                stopPct: 0,
+                fineAmount: RED_LIGHT_FINE_EGP,
+              });
+              showToast('🚨 كسرت إشارة حمراء! عربية البوليس طلعت وراك بالسارينة — قف لمخالفة ٥٠٠ ج.م', 3.6);
+            } else if (sim.redLightChase.phase === 'chasing') {
+              sim.redLightChase.stopProgress = Math.min(0.95, sim.redLightChase.stopProgress + 0.28);
+              showToast('🚨 كسرت إشارة تانية! دورية الشرطة بتقرب وتوقّفك!', 2.8);
+            }
+          } else {
+            soundFX.playPoliceSiren();
+            sim.earnings = Math.max(0, sim.earnings - 25);
+            showToast('صفارة المرور! كسرت إشارة حمراء (-٢٥ ج.م مخالفة)', 3.2);
+          }
         }
         if (Math.abs(sim.z - sig.z) < 4.2) {
           for (const cp of sig.crossers) {
@@ -6010,6 +6159,178 @@ export const GameScene3D: React.FC<GameScene3DProps> = ({
                 soundFX.playWhistle();
                 showToast('حاسب المشاة عند الإشارة!', 2.4);
               }
+            }
+          }
+        }
+      }
+
+      if (sim.finePaidBannerTimer > 0) {
+        sim.finePaidBannerTimer -= dt;
+        if (sim.finePaidBannerTimer <= 0) {
+          setFinePaidBannerUi(null);
+        }
+      }
+
+      if (isRedLightPoliceMode && sim.hudAccum + dt >= (isMobileDevice ? 0.16 : 0.08)) {
+        const nextSigAlert: 'red' | 'yellow' | null =
+          !sim.redLightChase && (sim.signalWarning === 'red' || sim.signalWarning === 'yellow')
+            ? sim.signalWarning
+            : null;
+        setSignalAlertUi((prev) => (prev === nextSigAlert ? prev : nextSigAlert));
+      }
+
+      // Active Red-Light Police Cruiser Pursuit & Pull-Over Simulation (Taxi & Motorcycles)
+      if (isRedLightPoliceMode && redLightPoliceRig && sim.redLightChase) {
+        const chase = sim.redLightChase;
+        redLightPoliceRig.group.visible = true;
+
+        // Keep pursuit police cruiser aligned with player's driving direction if player U-turns
+        if (chase.phase === 'chasing' && chase.travelDir !== sim.travelDir) {
+          chase.travelDir = sim.travelDir;
+          chase.z = sim.z - sim.travelDir * 20;
+        }
+
+        const lanePool = chase.travelDir === -1 ? FORWARD_LANE_XS : ONCOMING_LANE_XS;
+        let adjacentLane = lanePool[0];
+        let bestLaneScore = -Infinity;
+        for (const lx of lanePool) {
+          const latDiff = Math.abs(lx - sim.laneOffset);
+          const score = latDiff >= 2.2 && latDiff <= 4.4 ? 10 - latDiff : -Math.abs(latDiff - 3.2);
+          if (score > bestLaneScore) {
+            bestLaneScore = score;
+            adjacentLane = lx;
+          }
+        }
+
+        // signedGap > 0 means player is AHEAD of police car; < 0 means police car pulled ahead to box/stop player
+        const signedGap = (sim.z - chase.z) * chase.travelDir;
+        const absDist = Math.abs(sim.z - chase.z);
+
+        if (chase.phase === 'chasing') {
+          const chaseCap = Math.max(effectiveMaxSpeedKmh + 36, 152);
+          if (signedGap > 10) {
+            const targetSpeed = Math.min(chaseCap, Math.max(Math.abs(sim.speedKmh) + 38, 96));
+            chase.speedKmh = THREE.MathUtils.damp(chase.speedKmh, targetSpeed, 4.5, dt);
+          } else {
+            // Pull right alongside & slightly ahead (-4.2m) to box the driver and force a pull-over
+            const desiredGap = -4.2;
+            const gapErr = signedGap - desiredGap;
+            const targetSpeed = Math.max(
+              0,
+              Math.min(chaseCap, Math.abs(sim.speedKmh) + gapErr * 7.5),
+            );
+            chase.speedKmh = THREE.MathUtils.damp(chase.speedKmh, targetSpeed, 6.2, dt);
+          }
+
+          const desiredLane = signedGap > 14 ? sim.laneOffset : adjacentLane;
+          chase.laneOffset = THREE.MathUtils.damp(chase.laneOffset, desiredLane, 4.2, dt);
+          const policeMps = (chase.speedKmh / 3.6) * 1.45;
+          chase.z += chase.travelDir * policeMps * dt;
+
+          // Keep police cruiser from falling too far behind on extreme turbo bursts
+          const updatedSignedGap = (sim.z - chase.z) * chase.travelDir;
+          if (updatedSignedGap > 38) {
+            chase.z = sim.z - chase.travelDir * 38;
+          }
+
+          if (absDist < 18 && Math.abs(sim.speedKmh) <= 28) {
+            chase.stopProgress = Math.min(1, chase.stopProgress + dt * 0.92);
+          } else if (absDist < 13.5) {
+            chase.stopProgress = Math.min(1, chase.stopProgress + dt * 0.27);
+          }
+
+          soundFX.updatePoliceChaseSiren(absDist, false);
+
+          if (chase.stopProgress >= 1) {
+            chase.phase = 'pulling_over';
+            soundFX.playWhistle();
+            soundFX.playBrakeStop();
+            setRedLightChaseUi({
+              phase: 'pulling_over',
+              distM: Math.round(absDist),
+              stopPct: 100,
+              fineAmount: chase.fineAmount,
+            });
+          } else if (sim.hudAccum + dt >= (isMobileDevice ? 0.16 : 0.08)) {
+            setRedLightChaseUi({
+              phase: 'chasing',
+              distM: Math.max(1, Math.round(absDist)),
+              stopPct: Math.min(99, Math.round(chase.stopProgress * 100)),
+              fineAmount: chase.fineAmount,
+            });
+          }
+        } else if (chase.phase === 'pulling_over') {
+          const targetZ = sim.z + chase.travelDir * 4.6;
+          chase.z = THREE.MathUtils.damp(chase.z, targetZ, 5.5, dt);
+          chase.laneOffset = THREE.MathUtils.damp(chase.laneOffset, adjacentLane, 6.0, dt);
+          chase.speedKmh = Math.abs(sim.speedKmh);
+          soundFX.updatePoliceChaseSiren(5, false);
+
+          if (Math.abs(sim.speedKmh) <= 2.2) {
+            sim.speedKmh = 0;
+            chase.speedKmh = 0;
+            chase.phase = 'stopped';
+            soundFX.playWhistle();
+            setRedLightChaseUi({
+              phase: 'stopped',
+              distM: Math.max(1, Math.round(Math.abs(sim.z - chase.z))),
+              stopPct: 100,
+              fineAmount: chase.fineAmount,
+            });
+          }
+        } else if (chase.phase === 'stopped') {
+          const parkedZ = sim.z + chase.travelDir * 4.6;
+          chase.z = THREE.MathUtils.damp(chase.z, parkedZ, 7, dt);
+          chase.laneOffset = THREE.MathUtils.damp(chase.laneOffset, adjacentLane, 7, dt);
+          chase.speedKmh = 0;
+          soundFX.updatePoliceChaseSiren(4, true);
+        } else if (chase.phase === 'departing') {
+          chase.departTimer += dt;
+          chase.speedKmh = THREE.MathUtils.damp(chase.speedKmh, Math.max(Math.abs(sim.speedKmh) + 42, 88), 3.5, dt);
+          const departMps = (chase.speedKmh / 3.6) * 1.45;
+          chase.z += chase.travelDir * departMps * dt;
+          chase.laneOffset = THREE.MathUtils.damp(chase.laneOffset, adjacentLane, 3.0, dt);
+          if (chase.departTimer > 4.2 || Math.abs(chase.z - sim.z) > 78) {
+            redLightPoliceRig.group.visible = false;
+            if (redLightStrobePointLight) redLightStrobePointLight.intensity = 0;
+            if (policeFlashOverlayRef.current) policeFlashOverlayRef.current.style.opacity = '0';
+            sim.redLightChase = null;
+          }
+        }
+
+        if (sim.redLightChase) {
+          const pRoadX = getRoadCenterX(chase.z);
+          const pRoadY = getRoadHeightAt(chase.z);
+          const pYaw = getRoadYawAt(chase.z);
+          const pPitch = getRoadPitchAt(chase.z);
+          redLightPoliceRig.group.position.set(pRoadX + chase.laneOffset, pRoadY, chase.z);
+          redLightPoliceRig.group.rotation.order = 'YXZ';
+          redLightPoliceRig.group.rotation.set(
+            (chase.travelDir === -1 ? 1 : -1) * pPitch,
+            pYaw + (chase.travelDir === -1 ? 0 : Math.PI),
+            0,
+          );
+          const animMps = (chase.speedKmh / 3.6) * 1.45;
+          redLightPoliceRig.animate?.(elapsed * 1.5, animMps);
+
+          const isSirenFlashing = chase.phase !== 'departing';
+          const redPhase = Math.floor(elapsed * 11) % 2 === 0;
+          if (redLightStrobeRedMat && redLightStrobeBlueMat) {
+            redLightStrobeRedMat.opacity = isSirenFlashing ? (redPhase ? 0.96 : 0.14) : 0.08;
+            redLightStrobeBlueMat.opacity = isSirenFlashing ? (redPhase ? 0.14 : 0.96) : 0.08;
+          }
+          if (redLightStrobePointLight) {
+            redLightStrobePointLight.intensity = isSirenFlashing ? 14 : 0;
+            redLightStrobePointLight.color.setHex(redPhase ? 0xff2b3d : 0x2563eb);
+          }
+          if (policeFlashOverlayRef.current) {
+            if (isSirenFlashing) {
+              policeFlashOverlayRef.current.style.opacity = chase.phase === 'stopped' ? '0.45' : '0.68';
+              policeFlashOverlayRef.current.style.boxShadow = redPhase
+                ? 'inset 0 0 58px rgba(239, 68, 68, 0.52)'
+                : 'inset 0 0 58px rgba(59, 130, 246, 0.52)';
+            } else {
+              policeFlashOverlayRef.current.style.opacity = '0';
             }
           }
         }
@@ -6226,7 +6547,7 @@ export const GameScene3D: React.FC<GameScene3DProps> = ({
       }
 
       // Fuel Consumption (reduced by motorcycle Fuel Saver perk + Tank Upgrade!)
-      if (!isCheckpointMode && !sim.outOfFuel) {
+      if (!isCheckpointMode && !sim.outOfFuel && sim.redLightChase?.phase !== 'stopped') {
         const idleFactor = absSpeedKmh < 2 ? 0.12 : 1.0;
         const fuelBurn =
           (0.68 + (absSpeedKmh / maxSpeedKmh) * 0.82) *
@@ -6398,7 +6719,9 @@ export const GameScene3D: React.FC<GameScene3DProps> = ({
           const dropZ = sim.dropoffZ ?? sim.z;
           sim.passenger.destinationDistM = Math.max(0, Math.abs(dropZ - sim.z));
           sim.passenger.needsUTurn = (dropZ - sim.z) * sim.travelDir < -18;
-          sim.passenger.patienceLeftSec -= dt;
+          if (sim.redLightChase?.phase !== 'stopped') {
+            sim.passenger.patienceLeftSec -= dt;
+          }
 
           if (sim.dropoffZ !== null) {
             dropoffGroup.visible = true;
@@ -7195,6 +7518,7 @@ export const GameScene3D: React.FC<GameScene3DProps> = ({
         clearTimeout(frameId);
         frameId = 0;
         soundFX.stopEngineLoop();
+        soundFX.stopPoliceChaseSiren();
       } else if (!disposed && frameId === 0) {
         clock.getDelta();
         frameId = requestAnimationFrame(tick);
@@ -7216,6 +7540,7 @@ export const GameScene3D: React.FC<GameScene3DProps> = ({
       document.removeEventListener('visibilitychange', handleVisibilityChange);
       soundFX.stopSeaAmbience();
       soundFX.stopEngineLoop();
+      soundFX.stopPoliceChaseSiren();
       if (orientResizeTimer !== null) window.clearTimeout(orientResizeTimer);
       window.removeEventListener('resize', handleResize);
       window.removeEventListener('orientationchange', handleOrientationChange);
@@ -7448,6 +7773,132 @@ export const GameScene3D: React.FC<GameScene3DProps> = ({
               </button>
             </div>
           </div>
+        </div>
+      )}
+
+      {/* Subtle Red/Blue Police Siren Strobe Edge Glow while pursued */}
+      <div
+        ref={policeFlashOverlayRef}
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-0 z-[6] transition-opacity duration-100"
+        style={{ opacity: 0 }}
+      />
+
+      {/* Traffic Signal Approaching Warning Indicator (Red / Yellow Light Ahead) */}
+      {signalAlertUi && !redLightChaseUi && !outOfFuelUi && gameState === 'PLAYING' && (
+        <div
+          className="pointer-events-none absolute left-1/2 -translate-x-1/2 z-20 flex items-center gap-2 px-3.5 py-1.5 rounded-xl border text-xs sm:text-sm font-black shadow-lg whitespace-nowrap"
+          style={{
+            top: 'calc(max(10px, env(safe-area-inset-top)) + 28px)',
+            backgroundColor: signalAlertUi === 'red' ? 'rgba(127, 29, 29, 0.92)' : 'rgba(113, 63, 18, 0.92)',
+            borderColor: signalAlertUi === 'red' ? '#f87171' : '#facc15',
+            color: '#ffffff',
+          }}
+        >
+          <span
+            className="inline-block w-3 h-3 rounded-full shrink-0"
+            style={{
+              backgroundColor: signalAlertUi === 'red' ? '#ef4444' : '#facc15',
+              boxShadow: signalAlertUi === 'red' ? '0 0 10px #ef4444' : '0 0 10px #facc15',
+            }}
+          />
+          <span>
+            {signalAlertUi === 'red'
+              ? 'إشارة حمراء قدامك — قف! (كسرها = مطاردة بوليس ومخالفة 500 ج.م)'
+              : 'إشارة صفراء — استعد للتوقف'}
+          </span>
+        </div>
+      )}
+
+      {/* Active Police Pursuit HUD Alert Banner ("عربية البوليس وراك بالسارينة") */}
+      {redLightChaseUi &&
+        (redLightChaseUi.phase === 'chasing' || redLightChaseUi.phase === 'pulling_over') &&
+        !outOfFuelUi &&
+        gameState === 'PLAYING' && (
+          <div
+            className="pointer-events-none absolute left-1/2 -translate-x-1/2 z-[25] w-[min(92vw,380px)] rounded-2xl border-2 border-red-500 bg-[#0B1220]/95 px-3.5 py-2.5 text-center shadow-2xl"
+            style={{ top: 'calc(max(10px, env(safe-area-inset-top)) + 28px)' }}
+          >
+            <div className="flex items-center justify-between gap-2 text-xs sm:text-sm font-black text-white">
+              <span className="text-red-400">🚨 دورية الشرطة بتطاردك!</span>
+              <span className="font-mono text-sky-300">
+                {redLightChaseUi.phase === 'pulling_over' ? 'جاري إيقافك...' : `${redLightChaseUi.distM} م`}
+              </span>
+            </div>
+            <div className="mt-1 text-[11px] font-bold text-amber-200">
+              {redLightChaseUi.phase === 'pulling_over'
+                ? 'الدورية قطّعت عليك وبتوقّفك — استعد لدفع المخالفة!'
+                : `كسرت إشارة حمراء! قف للدورية لدفع مخالفة ${formatEgp(redLightChaseUi.fineAmount)} ج.م`}
+            </div>
+            <div className="mt-2 h-2 w-full rounded-full bg-slate-800 overflow-hidden border border-white/15">
+              <div
+                className="h-full transition-all duration-100"
+                style={{
+                  width: `${Math.max(8, redLightChaseUi.stopPct)}%`,
+                  background: 'linear-gradient(90deg, #ef4444 0%, #3b82f6 100%)',
+                }}
+              />
+            </div>
+          </div>
+        )}
+
+      {/* Official 500 EGP Traffic Police Fine Payment Modal when Pulled Over */}
+      {redLightChaseUi && redLightChaseUi.phase === 'stopped' && gameState === 'PLAYING' && (
+        <div className="absolute inset-0 z-[35] bg-[#060B14]/75 flex items-center justify-center p-4">
+          <div className="w-full max-w-sm rounded-2xl bg-[#0B1320] border-2 border-red-500 overflow-hidden shadow-2xl text-center">
+            <div
+              className="h-2 w-full"
+              style={{ background: 'linear-gradient(90deg, #ef4444 0%, #ef4444 50%, #2563eb 50%, #2563eb 100%)' }}
+            />
+            <div className="p-5 space-y-4">
+              <div className="flex items-center justify-center gap-2">
+                <span className="text-3xl" aria-hidden="true">🚓</span>
+                <div className="text-right">
+                  <div className="text-[11px] font-extrabold text-sky-300">شرطة مرور الإسكندرية</div>
+                  <h3 className="text-lg sm:text-xl font-black text-red-400">مخالفة كسر إشارة حمراء</h3>
+                </div>
+              </div>
+
+              <p className="text-xs sm:text-sm text-slate-200 leading-relaxed">
+                أوقفتك دورية الشرطة بالسارينة بعد كسر الإشارة الحمراء. ادفع المخالفة الفورية لاستكمال الطريق.
+              </p>
+
+              <div className="rounded-xl bg-[#111C2E] border border-white/10 p-3.5 space-y-2 text-xs sm:text-sm font-bold">
+                <div className="flex items-center justify-between">
+                  <span className="text-slate-300">قيمة المخالفة:</span>
+                  <span className="text-red-400 font-mono text-lg font-black">
+                    {formatEgp(redLightChaseUi.fineAmount)} ج.م
+                  </span>
+                </div>
+                <div className="flex items-center justify-between border-t border-white/10 pt-2">
+                  <span className="text-slate-300">رصيد محفظتك الحالي:</span>
+                  <span className="text-emerald-400 font-mono text-base">
+                    {formatEgp(progress.wallet)} ج.م
+                  </span>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => payRedLightFineTriggerRef.current()}
+                className="w-full py-3.5 px-4 rounded-xl bg-amber-400 hover:bg-amber-300 active:scale-95 text-slate-950 font-black text-sm sm:text-base transition-transform shadow-lg"
+              >
+                {progress.wallet >= redLightChaseUi.fineAmount
+                  ? `دفع المخالفة (${formatEgp(redLightChaseUi.fineAmount)} ج.م) واستكمال الطريق`
+                  : `تأكيد المخالفة (${formatEgp(redLightChaseUi.fineAmount)} ج.م) واستكمال الطريق`}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Brief Fine Paid Confirmation Banner */}
+      {finePaidBannerUi && !redLightChaseUi && gameState === 'PLAYING' && (
+        <div
+          className="pointer-events-none absolute left-1/2 -translate-x-1/2 z-20 px-4 py-2 rounded-xl bg-emerald-950/95 border border-emerald-400 text-emerald-200 text-xs sm:text-sm font-black shadow-lg whitespace-nowrap"
+          style={{ top: 'calc(max(10px, env(safe-area-inset-top)) + 28px)' }}
+        >
+          {finePaidBannerUi}
         </div>
       )}
 

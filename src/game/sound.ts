@@ -52,6 +52,16 @@ class SoundEngine {
   private windGain: GainNode | null = null;
   private lastGear = 2;
 
+  // Continuous Police Pursuit Siren ("سارينة دورية الشرطة")
+  private chaseSirenActive = false;
+  private chaseSirenOsc1: OscillatorNode | null = null;
+  private chaseSirenOsc2: OscillatorNode | null = null;
+  private chaseSirenLfo: OscillatorNode | null = null;
+  private chaseSirenLfoGain1: GainNode | null = null;
+  private chaseSirenLfoGain2: GainNode | null = null;
+  private chaseSirenFilter: BiquadFilterNode | null = null;
+  private chaseSirenGain: GainNode | null = null;
+
   private ensureContext(): AudioContext | null {
     if (this.muted) return null;
     try {
@@ -136,6 +146,7 @@ class SoundEngine {
     if (mute) {
       this.stopSeaAmbience();
       this.stopEngineLoop();
+      this.stopPoliceChaseSiren();
     }
   }
 
@@ -982,6 +993,130 @@ class SoundEngine {
     gain.connect(ctx.destination);
     osc.start(now);
     osc.stop(now + 0.5);
+  }
+
+  public startPoliceChaseSiren(): void {
+    if (this.muted) return;
+    const ctx = this.ensureContext();
+    if (!ctx || this.chaseSirenActive) return;
+
+    try {
+      const now = ctx.currentTime;
+      const osc1 = ctx.createOscillator();
+      const osc2 = ctx.createOscillator();
+      osc1.type = 'sawtooth';
+      osc2.type = 'triangle';
+      osc1.frequency.setValueAtTime(860, now);
+      osc2.frequency.setValueAtTime(1290, now);
+
+      const lfo = ctx.createOscillator();
+      lfo.type = 'sine';
+      lfo.frequency.setValueAtTime(1.85, now);
+
+      const lfoGain1 = ctx.createGain();
+      lfoGain1.gain.setValueAtTime(240, now);
+      const lfoGain2 = ctx.createGain();
+      lfoGain2.gain.setValueAtTime(340, now);
+
+      lfo.connect(lfoGain1);
+      lfoGain1.connect(osc1.frequency);
+      lfo.connect(lfoGain2);
+      lfoGain2.connect(osc2.frequency);
+
+      const filter = ctx.createBiquadFilter();
+      filter.type = 'bandpass';
+      filter.frequency.setValueAtTime(1080, now);
+      filter.Q.setValueAtTime(1.4, now);
+
+      const gain = ctx.createGain();
+      gain.gain.setValueAtTime(0.001, now);
+      gain.gain.linearRampToValueAtTime(0.085, now + 0.18);
+
+      osc1.connect(filter);
+      osc2.connect(filter);
+      filter.connect(gain);
+      gain.connect(ctx.destination);
+
+      osc1.start(now);
+      osc2.start(now);
+      lfo.start(now);
+
+      this.chaseSirenOsc1 = osc1;
+      this.chaseSirenOsc2 = osc2;
+      this.chaseSirenLfo = lfo;
+      this.chaseSirenLfoGain1 = lfoGain1;
+      this.chaseSirenLfoGain2 = lfoGain2;
+      this.chaseSirenFilter = filter;
+      this.chaseSirenGain = gain;
+      this.chaseSirenActive = true;
+    } catch {
+      this.chaseSirenActive = false;
+    }
+  }
+
+  public updatePoliceChaseSiren(distanceM: number, isStopped = false): void {
+    if (this.muted) {
+      this.stopPoliceChaseSiren();
+      return;
+    }
+    if (!this.chaseSirenActive) {
+      this.startPoliceChaseSiren();
+      if (!this.chaseSirenActive) return;
+    }
+    const ctx = this.ctx;
+    if (!ctx || !this.chaseSirenGain || !this.chaseSirenLfo) return;
+    const now = ctx.currentTime;
+    const proximity = Math.max(0.32, Math.min(1, 1 - distanceM / 55));
+    const targetGain = isStopped ? 0.042 : 0.045 + proximity * 0.068;
+    const targetRate = isStopped ? 1.15 : 1.7 + proximity * 1.15;
+    this.chaseSirenGain.gain.setTargetAtTime(targetGain, now, 0.08);
+    this.chaseSirenLfo.frequency.setTargetAtTime(targetRate, now, 0.1);
+  }
+
+  public stopPoliceChaseSiren(): void {
+    if (!this.chaseSirenActive) return;
+    this.chaseSirenActive = false;
+    try {
+      this.chaseSirenOsc1?.stop();
+      this.chaseSirenOsc2?.stop();
+      this.chaseSirenLfo?.stop();
+      this.chaseSirenOsc1?.disconnect();
+      this.chaseSirenOsc2?.disconnect();
+      this.chaseSirenLfo?.disconnect();
+      this.chaseSirenLfoGain1?.disconnect();
+      this.chaseSirenLfoGain2?.disconnect();
+      this.chaseSirenFilter?.disconnect();
+      this.chaseSirenGain?.disconnect();
+    } catch {
+      // Ignore audio cleanup errors
+    }
+    this.chaseSirenOsc1 = null;
+    this.chaseSirenOsc2 = null;
+    this.chaseSirenLfo = null;
+    this.chaseSirenLfoGain1 = null;
+    this.chaseSirenLfoGain2 = null;
+    this.chaseSirenFilter = null;
+    this.chaseSirenGain = null;
+  }
+
+  public playFinePaid(): void {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const notes = [440, 349.23, 523.25];
+    notes.forEach((freq, i) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(freq, now + i * 0.075);
+      gain.gain.setValueAtTime(0.001, now + i * 0.075);
+      gain.gain.exponentialRampToValueAtTime(0.085, now + i * 0.075 + 0.015);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + i * 0.075 + 0.18);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now + i * 0.075);
+      osc.stop(now + i * 0.075 + 0.2);
+    });
   }
 
   public playHorseBell(): void {
