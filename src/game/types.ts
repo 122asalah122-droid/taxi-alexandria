@@ -383,7 +383,7 @@ export interface PlayerProgress {
   adsRemoved?: boolean;
 }
 
-export type MultiplayerMaxPlayers = 2 | 4;
+export type MultiplayerMaxPlayers = 2;
 export type MultiplayerMode = 'taxi_classic' | 'superhero' | 'race';
 export type MultiplayerRoomStatus = 'lobby' | 'playing';
 

@@ -115,7 +115,7 @@ export const MultiplayerRoomModal: React.FC<MultiplayerRoomModalProps> = ({
       return 'كابتن إسكندرية';
     }
   });
-  const [maxPlayers, setMaxPlayers] = useState<MultiplayerMaxPlayers>(2);
+  const maxPlayers: MultiplayerMaxPlayers = 2;
   const [chosenMode, setChosenMode] = useState<MultiplayerMode>(initialMode);
   const [chosenDistrict, setChosenDistrict] = useState<AlexDistrictId>(
     progress.selectedDistrictId ?? 'corniche',
@@ -165,7 +165,7 @@ export const MultiplayerRoomModal: React.FC<MultiplayerRoomModalProps> = ({
       className="fixed inset-0 z-50 bg-black/82 flex items-center justify-center p-3 sm:p-5 overflow-y-auto"
       role="dialog"
       aria-modal="true"
-      aria-label="غرفة اللعب الجماعي بكود"
+      aria-label="غرفة اللعب الثنائي بكود"
     >
       <div className="w-full max-w-2xl rounded-2xl bg-[#0B111A] border-2 border-[#d4af37] shadow-2xl p-4 sm:p-6 space-y-4 my-auto max-h-[94dvh] overflow-y-auto">
         {/* Header */}
@@ -173,10 +173,10 @@ export const MultiplayerRoomModal: React.FC<MultiplayerRoomModalProps> = ({
           <div>
             <h2 className="text-lg sm:text-2xl font-black text-[#ffd700] flex items-center gap-2">
               <Users className="w-5 h-5 sm:w-6 sm:h-6 text-[#ffd700]" />
-              <span>غرفة اللعب الجماعي بكود (ثنائي / رباعي)</span>
+              <span>غرفة اللعب الثنائي بكود (2 لاعبين)</span>
             </h2>
             <p className="text-xs text-slate-300 mt-0.5">
-              العب مع أصدقائك في التاكسي والموتوسيكلات والسباق مع ميكروفون مباشر بدون تداخل الموسيقى
+              العب مع صديقك في التاكسي والموتوسيكلات والسباق مع ميكروفون مباشر بدون تداخل الموسيقى
             </p>
           </div>
           <button
@@ -193,7 +193,7 @@ export const MultiplayerRoomModal: React.FC<MultiplayerRoomModalProps> = ({
         <div className="px-3.5 py-2.5 rounded-xl bg-emerald-500/12 border border-emerald-400/40 text-emerald-200 text-xs font-bold flex items-center gap-2">
           <VolumeX className="w-4 h-4 text-emerald-300 shrink-0" />
           <span>
-            ميزة صفاء الصوت مفعّلة: يتم إيقاف الموسيقى وصوت الخلفية تلقائياً أثناء اللعب الثنائي والرباعي لوضوح الميكروفون.
+            ميزة صفاء الصوت مفعّلة: يتم إيقاف الموسيقى وصوت الخلفية تلقائياً أثناء اللعب الثنائي لوضوح الميكروفون.
           </span>
         </div>
 
@@ -259,31 +259,13 @@ export const MultiplayerRoomModal: React.FC<MultiplayerRoomModalProps> = ({
 
             {tab === 'create' ? (
               <div className="space-y-4">
-                {/* Room Size: 2 Players (Dual) or 4 Players (Quad) */}
-                <div className="space-y-1.5">
-                  <div className="text-xs font-bold text-slate-200">عدد اللاعبين في الغرفة</div>
-                  <div className="grid grid-cols-2 gap-2.5">
-                    {([2, 4] as MultiplayerMaxPlayers[]).map((count) => (
-                      <button
-                        key={count}
-                        type="button"
-                        onClick={() => setMaxPlayers(count)}
-                        className={`p-3 rounded-xl border text-center transition-all ${
-                          maxPlayers === count
-                            ? 'bg-[#1a2c44] border-[#ffd700] text-[#ffd700]'
-                            : 'bg-[#121926] border-white/15 text-slate-200 hover:border-white/30'
-                        }`}
-                      >
-                        <div className="text-sm sm:text-base font-black">
-                          {count === 2 ? 'لعب ثنائي (2 لاعبين)' : 'لعب رباعي (4 لاعبين)'}
-                        </div>
-                        <div className="text-[11px] text-slate-400 mt-0.5">
-                          {count === 2
-                            ? 'غرفة خاصة بكود بينك وبين صاحبك'
-                            : 'تحدي حتى 4 أصدقاء مع صوت جماعي'}
-                        </div>
-                      </button>
-                    ))}
+                {/* Room Mode Badge: Strictly 2 Players */}
+                <div className="p-3 rounded-xl bg-[#1a2c44] border border-[#ffd700]/70 text-center">
+                  <div className="text-sm sm:text-base font-black text-[#ffd700]">
+                    لعب ثنائي فقط (2 لاعبين)
+                  </div>
+                  <div className="text-[11px] text-slate-300 mt-0.5">
+                    غرفة خاصة بكود بينك وبين صديقك مع صوت مباشر
                   </div>
                 </div>
 
@@ -458,7 +440,7 @@ export const MultiplayerRoomModal: React.FC<MultiplayerRoomModalProps> = ({
 
               <div className="flex items-center gap-2">
                 <span className="px-3 py-1.5 rounded-lg bg-white/10 border border-white/15 text-xs font-black text-white">
-                  {room.maxPlayers === 2 ? 'ثنائي' : 'رباعي'} ({room.players.length}/{room.maxPlayers})
+                  ثنائي ({room.players.length}/2)
                 </span>
                 <button
                   type="button"
@@ -519,25 +501,9 @@ export const MultiplayerRoomModal: React.FC<MultiplayerRoomModalProps> = ({
                 <div className="text-xs font-black text-amber-300">
                   إعدادات الجولة {isHost ? '(تتحكم بها كصاحب الغرفة)' : '(بواسطة صاحب الغرفة)'}
                 </div>
-                {isHost && (
-                  <div className="flex items-center gap-1.5">
-                    {([2, 4] as MultiplayerMaxPlayers[]).map((cnt) => (
-                      <button
-                        key={cnt}
-                        type="button"
-                        disabled={cnt < room.players.length}
-                        onClick={() => onUpdateRoomConfig({ maxPlayers: cnt })}
-                        className={`px-2.5 py-1 rounded-lg text-[11px] font-black border disabled:opacity-40 ${
-                          room.maxPlayers === cnt
-                            ? 'bg-[#ffd700] text-slate-950 border-[#ffd700]'
-                            : 'bg-white/5 text-slate-300 border-white/15'
-                        }`}
-                      >
-                        {cnt === 2 ? 'ثنائي (2)' : 'رباعي (4)'}
-                      </button>
-                    ))}
-                  </div>
-                )}
+                <span className="px-2.5 py-1 rounded-lg text-[11px] font-black border bg-[#ffd700] text-slate-950 border-[#ffd700]">
+                  ثنائي (2 لاعبين)
+                </span>
               </div>
 
               <div className="grid grid-cols-3 gap-2">
@@ -747,8 +713,8 @@ export const MultiplayerRoomModal: React.FC<MultiplayerRoomModalProps> = ({
                   <Play className="w-4 h-4 fill-current" />
                   <span>
                     {room.players.length < 2
-                      ? 'في انتظار انضمام لاعب بالكود...'
-                      : 'ابدأ اللعب الجماعي الآن!'}
+                      ? 'في انتظار انضمام اللاعب الثاني بالكود...'
+                      : 'ابدأ اللعب الثنائي الآن!'}
                   </span>
                 </button>
               ) : (

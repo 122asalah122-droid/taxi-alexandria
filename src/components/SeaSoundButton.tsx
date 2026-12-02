@@ -45,7 +45,7 @@ export const SeaSoundButton: React.FC<SeaSoundButtonProps> = ({
         aria-pressed={effectiveEnabled}
         aria-label={
           voiceMode
-            ? 'صوت الخلفية متوقف تلقائياً أثناء اللعب الجماعي'
+            ? 'صوت الخلفية متوقف تلقائياً أثناء اللعب الثنائي'
             : effectiveEnabled
               ? 'إيقاف صوت البحر'
               : 'تشغيل صوت البحر'
@@ -100,7 +100,7 @@ export const SeaSoundButton: React.FC<SeaSoundButtonProps> = ({
           }`}
         >
           {!effectiveEnabled && <VolumeX className="w-3.5 h-3.5" />}
-          <span>{voiceMode ? 'متوقف جماعياً' : effectiveEnabled ? 'مفتوح' : 'مقفول'}</span>
+          <span>{voiceMode ? 'متوقف ثنائياً' : effectiveEnabled ? 'مفتوح' : 'مقفول'}</span>
         </span>
       </button>
     );
@@ -114,14 +114,14 @@ export const SeaSoundButton: React.FC<SeaSoundButtonProps> = ({
       aria-pressed={effectiveEnabled}
       aria-label={
         voiceMode
-          ? 'صوت الخلفية متوقف تلقائياً أثناء اللعب الجماعي'
+          ? 'صوت الخلفية متوقف تلقائياً أثناء اللعب الثنائي'
           : effectiveEnabled
             ? 'إيقاف صوت البحر'
             : 'تشغيل صوت البحر'
       }
       title={
         voiceMode
-          ? 'صوت الخلفية متوقف تلقائياً أثناء اللعب الجماعي'
+          ? 'صوت الخلفية متوقف تلقائياً أثناء اللعب الثنائي'
           : effectiveEnabled
             ? 'إيقاف صوت البحر'
             : 'تشغيل صوت البحر'

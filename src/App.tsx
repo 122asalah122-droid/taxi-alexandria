@@ -1180,8 +1180,8 @@ export default function App() {
                 <div>
                   <div className="text-xs sm:text-sm font-black text-[#ffd700]">
                     {mpRoom
-                      ? `العودة لغرفة اللعب الجماعي — كود: ${mpRoom.code} (${mpRoom.players.length}/${mpRoom.maxPlayers})`
-                      : 'لعب جماعي بكود (ثنائي 2 لاعبين / رباعي 4 لاعبين)'}
+                      ? `العودة لغرفة اللعب الثنائي — كود: ${mpRoom.code} (${mpRoom.players.length}/2)`
+                      : 'لعب ثنائي بكود (2 لاعبين فقط)'}
                   </div>
                   <div className="text-[10px] sm:text-xs text-slate-300 font-bold">
                     تاكسي · موتوسيكلات · سباق — مع ميكروفون مباشر أثناء اللعب وبدون تداخل الموسيقى
@@ -2133,7 +2133,7 @@ export default function App() {
                         onClick={handleLeaveMpRoom}
                         className="w-full py-2.5 rounded-xl bg-rose-500/20 hover:bg-rose-500/30 border border-rose-400/40 text-rose-200 text-sm font-bold"
                       >
-                        مغادرة الغرفة الجماعية
+                        مغادرة الغرفة الثنائية
                       </button>
                     ) : (
                       <button
@@ -2289,7 +2289,7 @@ export default function App() {
                     <div className="p-3 rounded-xl bg-[#111927] border border-[#ffd700]/40 space-y-2">
                       <div className="flex items-center justify-between text-xs font-black text-[#ffd700]">
                         <span>ترتيب الغرفة ({mpRoom.code})</span>
-                        <span>{mpRoom.maxPlayers === 2 ? 'ثنائي' : 'رباعي'}</span>
+                        <span>ثنائي (2 لاعبين)</span>
                       </div>
                       <div className="space-y-1.5">
                         {[...mpRoom.players]

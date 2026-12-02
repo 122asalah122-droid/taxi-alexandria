@@ -108,7 +108,7 @@ interface ServerPlayer {
 interface ServerRoom {
   code: string;
   hostId: string;
-  maxPlayers: 2 | 4;
+  maxPlayers: 2;
   mode: 'taxi_classic' | 'superhero' | 'race';
   districtId: string;
   trackId: string;
@@ -361,7 +361,7 @@ function handleMessage(conn: ClientConnection, rawData: string): void {
       return;
     }
 
-    const maxPlayers: 2 | 4 = msg.maxPlayers === 4 ? 4 : 2;
+    const maxPlayers: 2 = 2;
     const mode = ALLOWED_MODES.has(String(msg.mode))
       ? (msg.mode as 'taxi_classic' | 'superhero' | 'race')
       : 'taxi_classic';
@@ -548,11 +548,8 @@ function handleMessage(conn: ClientConnection, rawData: string): void {
     }
     if (room.status === 'playing') return;
 
-    if (msg.maxPlayers === 2 || msg.maxPlayers === 4) {
-      if (msg.maxPlayers >= room.players.size) {
-        room.maxPlayers = msg.maxPlayers;
-      }
-    }
+    // Rooms are strictly 2-player only
+    room.maxPlayers = 2;
     if (ALLOWED_MODES.has(String(msg.mode))) {
       room.mode = msg.mode as 'taxi_classic' | 'superhero' | 'race';
       // Sync players' vehicles cleanly to the new mode
