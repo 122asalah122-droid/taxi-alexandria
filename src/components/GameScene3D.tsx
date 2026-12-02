@@ -104,6 +104,7 @@ interface GameScene3DProps {
   onCycleCamera: () => void;
   onInstantEarn?: (amount: number, tripCompleted?: boolean) => void;
   onSpendMoney?: (amount: number) => void;
+  onPayFine?: (amount: number) => void;
 }
 
 type TrafficKind =
@@ -228,6 +229,7 @@ export const GameScene3D: React.FC<GameScene3DProps> = ({
   onCycleCamera,
   onInstantEarn,
   onSpendMoney,
+  onPayFine,
 }) => {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const windOverlayRef = useRef<HTMLDivElement | null>(null);
@@ -360,8 +362,32 @@ export const GameScene3D: React.FC<GameScene3DProps> = ({
   const onSpendMoneyRef = useRef(onSpendMoney);
   onSpendMoneyRef.current = onSpendMoney;
 
+  const onPayFineRef = useRef(onPayFine);
+  onPayFineRef.current = onPayFine;
+
   const walletRef = useRef(progress.wallet);
   walletRef.current = progress.wallet;
+
+  const pendingFinesRef = useRef(Math.max(0, progress.pendingFines ?? 0));
+  const prevPendingFinesUiRef = useRef(Math.max(0, progress.pendingFines ?? 0));
+  pendingFinesRef.current = Math.max(0, progress.pendingFines ?? 0);
+
+  useEffect(() => {
+    const nextDebt = Math.max(0, progress.pendingFines ?? 0);
+    const prevDebt = prevPendingFinesUiRef.current;
+    prevPendingFinesUiRef.current = nextDebt;
+    if (gameState !== 'PLAYING' || nextDebt >= prevDebt) return;
+    const paidFromRevenue = prevDebt - nextDebt;
+    const msg =
+      nextDebt > 0
+        ? `تم خصم ${formatEgp(paidFromRevenue)} ج.م من الإيراد لسداد المخالفة (متبقي: ${formatEgp(nextDebt)} ج.م)`
+        : `تم سداد المخالفة بالكامل من الإيراد (-${formatEgp(paidFromRevenue)} ج.م)!`;
+    setFinePaidBannerUi(msg);
+    const t = window.setTimeout(() => {
+      setFinePaidBannerUi((cur) => (cur === msg ? null : cur));
+    }, 3400);
+    return () => window.clearTimeout(t);
+  }, [progress.pendingFines, gameState]);
 
   const [headlightMode, setHeadlightMode] = useState<'off' | 'low' | 'high'>(() =>
     atmosphere === 'night' ? 'high' : atmosphere === 'sunset' ? 'low' : 'off',
@@ -5059,9 +5085,17 @@ export const GameScene3D: React.FC<GameScene3DProps> = ({
       if (!chase || chase.phase !== 'stopped') return;
       const fine = chase.fineAmount;
       const liveWallet = walletRef.current;
-      onSpendMoneyRef.current?.(fine);
-      walletRef.current = Math.max(0, liveWallet - fine);
-      sim.earnings = Math.max(0, sim.earnings - fine);
+      const paidNow = Math.min(liveWallet, fine);
+      const unpaidDebt = fine - paidNow;
+
+      if (onPayFineRef.current) {
+        onPayFineRef.current(fine);
+      } else {
+        onSpendMoneyRef.current?.(fine);
+      }
+      walletRef.current = Math.max(0, liveWallet - paidNow);
+      pendingFinesRef.current = pendingFinesRef.current + unpaidDebt;
+      sim.earnings = Math.max(0, sim.earnings - paidNow);
       soundFX.stopPoliceChaseSiren();
       soundFX.playFinePaid();
 
@@ -5072,10 +5106,15 @@ export const GameScene3D: React.FC<GameScene3DProps> = ({
       if (policeFlashOverlayRef.current) {
         policeFlashOverlayRef.current.style.opacity = '0';
       }
-      const msg = `تم دفع مخالفة كسر الإشارة (-${formatEgp(fine)} ج.م) — التزم بالإشارة الحمراء!`;
-      sim.finePaidBannerTimer = 3.2;
+      const msg =
+        unpaidDebt === 0
+          ? `تم دفع مخالفة كسر الإشارة (-${formatEgp(fine)} ج.م) — التزم بالإشارة الحمراء!`
+          : paidNow > 0
+            ? `تم خصم ${formatEgp(paidNow)} ج.م من رصيدك وباقي ${formatEgp(unpaidDebt)} ج.م يُخصم من الإيراد!`
+            : `تم تسجيل مخالفة ${formatEgp(fine)} ج.م — سيتم خصمها تلقائياً من الإيراد القادم!`;
+      sim.finePaidBannerTimer = 3.8;
       setFinePaidBannerUi(msg);
-      showToast(msg, 3.2);
+      showToast(msg, 3.8);
       syncHud();
     };
 
@@ -7876,6 +7915,22 @@ export const GameScene3D: React.FC<GameScene3DProps> = ({
                     {formatEgp(progress.wallet)} ج.م
                   </span>
                 </div>
+                {progress.wallet < redLightChaseUi.fineAmount && (
+                  <div className="border-t border-white/10 pt-2 text-right space-y-1">
+                    {progress.wallet > 0 && (
+                      <div className="flex items-center justify-between text-xs text-amber-200">
+                        <span>يُخصم من رصيدك الآن:</span>
+                        <span className="font-mono font-black">-{formatEgp(progress.wallet)} ج.م</span>
+                      </div>
+                    )}
+                    <div className="flex items-center justify-between text-xs text-rose-300">
+                      <span>يُخصم تلقائياً من الإيراد القادم:</span>
+                      <span className="font-mono font-black">
+                        -{formatEgp(redLightChaseUi.fineAmount - progress.wallet)} ج.م
+                      </span>
+                    </div>
+                  </div>
+                )}
               </div>
 
               <button
@@ -7885,7 +7940,9 @@ export const GameScene3D: React.FC<GameScene3DProps> = ({
               >
                 {progress.wallet >= redLightChaseUi.fineAmount
                   ? `دفع المخالفة (${formatEgp(redLightChaseUi.fineAmount)} ج.م) واستكمال الطريق`
-                  : `تأكيد المخالفة (${formatEgp(redLightChaseUi.fineAmount)} ج.م) واستكمال الطريق`}
+                  : progress.wallet > 0
+                    ? `خصم ${formatEgp(progress.wallet)} ج.م والباقي من الإيراد واستكمال الطريق`
+                    : `تسجيل المخالفة وخصمها من الإيراد واستكمال الطريق`}
               </button>
             </div>
           </div>
@@ -7895,7 +7952,7 @@ export const GameScene3D: React.FC<GameScene3DProps> = ({
       {/* Brief Fine Paid Confirmation Banner */}
       {finePaidBannerUi && !redLightChaseUi && gameState === 'PLAYING' && (
         <div
-          className="pointer-events-none absolute left-1/2 -translate-x-1/2 z-20 px-4 py-2 rounded-xl bg-emerald-950/95 border border-emerald-400 text-emerald-200 text-xs sm:text-sm font-black shadow-lg whitespace-nowrap"
+          className="pointer-events-none absolute left-1/2 -translate-x-1/2 z-20 max-w-[92vw] text-center px-4 py-2 rounded-xl bg-emerald-950/95 border border-emerald-400 text-emerald-200 text-xs sm:text-sm font-black shadow-lg"
           style={{ top: 'calc(max(10px, env(safe-area-inset-top)) + 28px)' }}
         >
           {finePaidBannerUi}

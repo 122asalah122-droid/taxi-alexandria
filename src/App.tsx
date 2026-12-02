@@ -402,10 +402,14 @@ export default function App() {
       const today = getTodayDateKey();
       updateProgress((prev) => {
         const sameDay = prev.dailyDate === today;
+        const currentDebt = Math.max(0, prev.pendingFines ?? 0);
+        const fineDeducted = Math.min(currentDebt, safeAmt);
+        const netRevenue = safeAmt - fineDeducted;
         return {
           ...prev,
-          wallet: prev.wallet + safeAmt,
-          dailyEarnings: (sameDay ? (prev.dailyEarnings ?? 0) : 0) + safeAmt,
+          wallet: prev.wallet + netRevenue,
+          pendingFines: currentDebt - fineDeducted,
+          dailyEarnings: (sameDay ? (prev.dailyEarnings ?? 0) : 0) + netRevenue,
           dailyTrips: (sameDay ? (prev.dailyTrips ?? 0) : 0) + (tripCompleted ? 1 : 0),
           dailyDate: today,
           totalTrips: prev.totalTrips + (tripCompleted ? 1 : 0),
@@ -423,6 +427,23 @@ export default function App() {
         ...prev,
         wallet: Math.max(0, prev.wallet - safeAmt),
       }));
+    },
+    [updateProgress],
+  );
+
+  const handlePayFine = useCallback(
+    (amount: number) => {
+      const safeAmt = Math.max(0, Math.round(amount));
+      if (safeAmt <= 0) return;
+      updateProgress((prev) => {
+        const paidNow = Math.min(prev.wallet, safeAmt);
+        const unpaidDebt = safeAmt - paidNow;
+        return {
+          ...prev,
+          wallet: prev.wallet - paidNow,
+          pendingFines: Math.max(0, (prev.pendingFines ?? 0) + unpaidDebt),
+        };
+      });
     },
     [updateProgress],
   );
@@ -447,18 +468,30 @@ export default function App() {
       if (outcome.status === 'rewarded') {
         const bonus = outcome.amount;
         const today = getTodayDateKey();
+        let deductedForFine = 0;
+        let netBonus = bonus;
+        let remainingAfter = 0;
         updateProgress((prev) => {
           const sameDay = prev.dailyDate === today;
+          const currentDebt = Math.max(0, prev.pendingFines ?? 0);
+          deductedForFine = Math.min(currentDebt, bonus);
+          netBonus = bonus - deductedForFine;
+          remainingAfter = currentDebt - deductedForFine;
           return {
             ...prev,
-            wallet: prev.wallet + bonus,
-            dailyEarnings: (sameDay ? (prev.dailyEarnings ?? 0) : 0) + bonus,
+            wallet: prev.wallet + netBonus,
+            pendingFines: remainingAfter,
+            dailyEarnings: (sameDay ? (prev.dailyEarnings ?? 0) : 0) + netBonus,
             dailyDate: today,
           };
         });
         soundFX.playDropoff();
         showBillingMessage(
-          `🎉 مبروك! تمت إضافة +${formatEgp(bonus)} ج.م لرصيدك (متبقي اليوم: ${outcome.quota.remainingDailyUses}/${outcome.quota.maxDailyUses})`,
+          deductedForFine > 0
+            ? remainingAfter > 0
+              ? `تم خصم ${formatEgp(deductedForFine)} ج.م من المكافأة لسداد المخالفة (متبقي: ${formatEgp(remainingAfter)} ج.م)`
+              : `تم سداد المخالفة بالكامل (-${formatEgp(deductedForFine)} ج.م) وإضافة +${formatEgp(netBonus)} ج.م لرصيدك!`
+            : `🎉 مبروك! تمت إضافة +${formatEgp(bonus)} ج.م لرصيدك (متبقي اليوم: ${outcome.quota.remainingDailyUses}/${outcome.quota.maxDailyUses})`,
         );
       } else if (
         outcome.status === 'incomplete' ||
@@ -494,10 +527,14 @@ export default function App() {
           }
         }
         const sameDay = prev.dailyDate === today;
+        const currentDebt = Math.max(0, prev.pendingFines ?? 0);
+        const fineDeducted = Math.min(currentDebt, remainingEarnings);
+        const netRemaining = remainingEarnings - fineDeducted;
         return {
           ...prev,
-          wallet: prev.wallet + remainingEarnings,
-          dailyEarnings: (sameDay ? (prev.dailyEarnings ?? 0) : 0) + remainingEarnings,
+          wallet: prev.wallet + netRemaining,
+          pendingFines: currentDebt - fineDeducted,
+          dailyEarnings: (sameDay ? (prev.dailyEarnings ?? 0) : 0) + netRemaining,
           dailyTrips: (sameDay ? (prev.dailyTrips ?? 0) : 0) + remainingTrips,
           dailyDate: today,
           totalPoints: prev.totalPoints + summary.points,
@@ -737,6 +774,13 @@ export default function App() {
                 <span aria-hidden="true">💰</span>
                 <span>{formatEgp(progress.wallet)} ج.م</span>
               </div>
+
+              {(progress.pendingFines ?? 0) > 0 && (
+                <div className="px-3 py-1.5 sm:py-2 rounded-xl bg-rose-950/90 border-[1.5px] border-rose-400 text-rose-200 font-extrabold text-xs flex items-center gap-1.5 font-mono tabular-nums shadow-md">
+                  <span aria-hidden="true">🚓</span>
+                  <span>مخالفات: -{formatEgp(progress.pendingFines ?? 0)} ج.م</span>
+                </div>
+              )}
 
               {!adsRemoved && (
                 <button
@@ -1308,6 +1352,7 @@ export default function App() {
               onHudUpdate={setHud}
               onInstantEarn={handleInstantEarn}
               onSpendMoney={handleSpendMoney}
+              onPayFine={handlePayFine}
               onGameOver={handleGameOver}
               onCycleCamera={handleCycleCamera}
             />
@@ -1366,6 +1411,12 @@ export default function App() {
               ) : (
                 <span className="text-[11px] font-extrabold text-white font-mono tabular-nums whitespace-nowrap">
                   {hud.earnings}ج
+                </span>
+              )}
+
+              {(progress.pendingFines ?? 0) > 0 && mode !== 'race' && (
+                <span className="text-[10px] font-extrabold text-rose-300 font-mono tabular-nums whitespace-nowrap">
+                  مخالفة -{formatEgp(progress.pendingFines ?? 0)}ج
                 </span>
               )}
 

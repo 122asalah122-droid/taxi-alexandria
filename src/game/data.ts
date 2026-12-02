@@ -1491,6 +1491,7 @@ export const DEFAULT_OWNED_MOTO_PARTS: string[] = [
 
 export const DEFAULT_PROGRESS: PlayerProgress = {
   wallet: 0,
+  pendingFines: 0,
   dailyEarnings: 0,
   dailyTrips: 0,
   dailyDate: getTodayDateKey(),
@@ -1589,6 +1590,7 @@ export function loadProgress(): PlayerProgress {
       ...DEFAULT_PROGRESS,
       ...parsed,
       wallet: Math.max(0, Number(parsed.wallet) || 0),
+      pendingFines: Math.max(0, Number(parsed.pendingFines) || 0),
       dailyDate: today,
       dailyEarnings: isSameDay ? Math.max(0, Number(parsed.dailyEarnings) || 0) : 0,
       dailyTrips: isSameDay ? Math.max(0, Number(parsed.dailyTrips) || 0) : 0,

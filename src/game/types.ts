@@ -363,6 +363,7 @@ export interface MotoTuningConfig {
 
 export interface PlayerProgress {
   wallet: number;
+  pendingFines?: number;
   dailyEarnings: number;
   dailyTrips: number;
   dailyDate: string;
