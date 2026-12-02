@@ -120,6 +120,8 @@ export default defineConfig(() => {
               urlPattern: ({url, request}) =>
                 !url.pathname.startsWith('/@') &&
                 !url.pathname.startsWith('/__') &&
+                !url.pathname.startsWith('/api/') &&
+                !url.pathname.startsWith('/ws') &&
                 !url.pathname.startsWith('/.well-known/') &&
                 (request.destination === 'document' ||
                   request.destination === 'script' ||

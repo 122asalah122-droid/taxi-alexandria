@@ -18,6 +18,17 @@ const MAX_WS_PAYLOAD_BYTES = 64 * 1024;
 const MAX_MESSAGES_PER_SEC = 75;
 const HEARTBEAT_INTERVAL_MS = 25_000;
 const ROOM_IDLE_TTL_MS = 60 * 60 * 1000;
+const MAX_HTTP_SESSIONS = 1000;
+const HTTP_SESSION_TTL_MS = 35_000;
+const HTTP_POLL_TIMEOUT_MS = 12_000;
+const MAX_HTTP_QUEUE_LEN = 200;
+
+interface ClientConnection {
+  readonly kind: 'ws' | 'http';
+  isOpen(): boolean;
+  sendJson(payload: Record<string, unknown>): void;
+  terminate(): void;
+}
 
 const ALLOWED_MODES = new Set(['taxi_classic', 'superhero', 'race']);
 const ALLOWED_DISTRICTS = new Set([
@@ -91,7 +102,7 @@ interface ServerPlayer {
   earnings: number;
   distanceM: number;
   blockedIds: Set<string>;
-  ws: WebSocket;
+  conn: ClientConnection;
 }
 
 interface ServerRoom {
@@ -119,8 +130,24 @@ interface ClientMeta {
   windowStart: number;
 }
 
+interface HttpPendingPoll {
+  res: express.Response;
+  timer: ReturnType<typeof setTimeout>;
+}
+
+interface HttpClientSession {
+  sessionId: string;
+  playerId: string;
+  conn: ClientConnection;
+  queue: Record<string, unknown>[];
+  pendingPoll: HttpPendingPoll | null;
+  lastSeenAt: number;
+  closed: boolean;
+}
+
 const rooms = new Map<string, ServerRoom>();
-const clientMeta = new WeakMap<WebSocket, ClientMeta>();
+const clientMeta = new WeakMap<ClientConnection, ClientMeta>();
+const httpSessions = new Map<string, HttpClientSession>();
 const playerReports: PlayerReportRecord[] = [];
 
 function sanitizeClientUid(raw: unknown, fallbackId: string): string {
@@ -219,25 +246,19 @@ function serializeRoom(room: ServerRoom) {
   };
 }
 
-function sendJson(ws: WebSocket, payload: Record<string, unknown>): void {
-  if (ws.readyState !== WebSocket.OPEN) return;
-  try {
-    ws.send(JSON.stringify(payload));
-  } catch {
-    // Ignore closed socket races
-  }
+function sendJson(conn: ClientConnection, payload: Record<string, unknown>): void {
+  conn.sendJson(payload);
 }
 
-function broadcastRoom(room: ServerRoom, payload: Record<string, unknown>, excludePlayerId?: string): void {
-  const raw = JSON.stringify(payload);
+function broadcastRoom(
+  room: ServerRoom,
+  payload: Record<string, unknown>,
+  excludePlayerId?: string,
+): void {
   for (const player of room.players.values()) {
     if (excludePlayerId && player.id === excludePlayerId) continue;
-    if (player.ws.readyState === WebSocket.OPEN) {
-      try {
-        player.ws.send(raw);
-      } catch {
-        // Ignore transient write errors
-      }
+    if (player.conn.isOpen()) {
+      player.conn.sendJson(payload);
     }
   }
 }
@@ -258,8 +279,8 @@ function findNextFreeSlot(room: ServerRoom): number {
   return room.players.size;
 }
 
-function removePlayerFromCurrentRoom(ws: WebSocket): void {
-  const meta = clientMeta.get(ws);
+function removePlayerFromCurrentRoom(conn: ClientConnection): void {
+  const meta = clientMeta.get(conn);
   if (!meta || !meta.roomCode) return;
   const room = rooms.get(meta.roomCode);
   meta.roomCode = null;
@@ -300,11 +321,11 @@ function cleanupStaleRooms(): void {
   }
 }
 
-function handleMessage(ws: WebSocket, rawData: string): void {
-  const meta = clientMeta.get(ws);
+function handleMessage(conn: ClientConnection, rawData: string): void {
+  const meta = clientMeta.get(conn);
   if (!meta) return;
 
-  // Per-socket sliding-window rate limiter
+  // Per-connection sliding-window rate limiter
   const now = Date.now();
   if (now - meta.windowStart >= 1000) {
     meta.windowStart = now;
@@ -312,7 +333,7 @@ function handleMessage(ws: WebSocket, rawData: string): void {
   }
   meta.msgCount += 1;
   if (meta.msgCount > MAX_MESSAGES_PER_SEC) {
-    sendJson(ws, { type: 'room:error', message: 'تم إرسال رسائل كثيرة جداً، انتظر لحظة.' });
+    sendJson(conn, { type: 'room:error', message: 'تم إرسال رسائل كثيرة جداً، انتظر لحظة.' });
     return;
   }
 
@@ -328,15 +349,15 @@ function handleMessage(ws: WebSocket, rawData: string): void {
   const type = typeof msg.type === 'string' ? msg.type : '';
 
   if (type === 'ping') {
-    sendJson(ws, { type: 'pong', ts: now });
+    sendJson(conn, { type: 'pong', ts: now });
     return;
   }
 
   if (type === 'room:create') {
-    removePlayerFromCurrentRoom(ws);
+    removePlayerFromCurrentRoom(conn);
     cleanupStaleRooms();
     if (rooms.size >= MAX_ROOMS) {
-      sendJson(ws, { type: 'room:error', message: 'الغرف ممتلئة حالياً، حاول بعد قليل.' });
+      sendJson(conn, { type: 'room:error', message: 'الغرف ممتلئة حالياً، حاول بعد قليل.' });
       return;
     }
 
@@ -349,7 +370,7 @@ function handleMessage(ws: WebSocket, rawData: string): void {
       : 'corniche';
     const trackId = ALLOWED_TRACKS.has(String(msg.trackId))
       ? String(msg.trackId)
-      : 'corniche_express';
+      : 'corniche_sprint';
     const atmosphere = ALLOWED_ATMOSPHERES.has(String(msg.atmosphere))
       ? String(msg.atmosphere)
       : 'day';
@@ -381,7 +402,7 @@ function handleMessage(ws: WebSocket, rawData: string): void {
       earnings: 0,
       distanceM: 0,
       blockedIds: new Set<string>(),
-      ws,
+      conn,
     };
 
     const room: ServerRoom = {
@@ -404,7 +425,7 @@ function handleMessage(ws: WebSocket, rawData: string): void {
     rooms.set(code, room);
     meta.roomCode = code;
 
-    sendJson(ws, {
+    sendJson(conn, {
       type: 'room:joined',
       playerId: meta.playerId,
       room: serializeRoom(room),
@@ -415,19 +436,19 @@ function handleMessage(ws: WebSocket, rawData: string): void {
   if (type === 'room:join') {
     const code = sanitizeRoomCode(msg.code);
     if (!code) {
-      sendJson(ws, { type: 'room:error', message: 'كود الغرفة غير صحيح. أدخل 4 إلى 8 أحرف أو أرقام.' });
+      sendJson(conn, { type: 'room:error', message: 'كود الغرفة غير صحيح. أدخل 4 إلى 8 أحرف أو أرقام.' });
       return;
     }
 
     const room = rooms.get(code);
     if (!room) {
-      sendJson(ws, { type: 'room:error', message: 'الغرفة غير موجودة! تأكد من الكود أو أنشئ غرفة جديدة.' });
+      sendJson(conn, { type: 'room:error', message: 'الغرفة غير موجودة! تأكد من الكود أو أنشئ غرفة جديدة.' });
       return;
     }
 
     // Re-sync if already inside this same room
     if (meta.roomCode === code && room.players.has(meta.playerId)) {
-      sendJson(ws, {
+      sendJson(conn, {
         type: 'room:joined',
         playerId: meta.playerId,
         room: serializeRoom(room),
@@ -437,7 +458,7 @@ function handleMessage(ws: WebSocket, rawData: string): void {
 
     const joinClientUid = sanitizeClientUid(msg.clientUid, meta.playerId);
     if (room.bannedClientUids.has(joinClientUid) || room.bannedClientUids.has(meta.playerId)) {
-      sendJson(ws, {
+      sendJson(conn, {
         type: 'room:error',
         message: 'تم حظرك من دخول هذه الغرفة بواسطة صاحب الغرفة.',
       });
@@ -445,14 +466,14 @@ function handleMessage(ws: WebSocket, rawData: string): void {
     }
 
     if (room.players.size >= room.maxPlayers) {
-      sendJson(ws, {
+      sendJson(conn, {
         type: 'room:error',
         message: `الغرفة مكتملة (${room.maxPlayers}/${room.maxPlayers} لاعبين).`,
       });
       return;
     }
 
-    removePlayerFromCurrentRoom(ws);
+    removePlayerFromCurrentRoom(conn);
 
     const slotIndex = findNextFreeSlot(room);
     const vehicleKind = defaultVehicleForMode(room.mode, msg.vehicleKind);
@@ -481,13 +502,13 @@ function handleMessage(ws: WebSocket, rawData: string): void {
       earnings: 0,
       distanceM: 0,
       blockedIds: new Set<string>(),
-      ws,
+      conn,
     };
 
     room.players.set(meta.playerId, player);
     meta.roomCode = code;
 
-    sendJson(ws, {
+    sendJson(conn, {
       type: 'room:joined',
       playerId: meta.playerId,
       room: serializeRoom(room),
@@ -505,8 +526,8 @@ function handleMessage(ws: WebSocket, rawData: string): void {
   }
 
   if (type === 'room:leave') {
-    removePlayerFromCurrentRoom(ws);
-    sendJson(ws, { type: 'room:left' });
+    removePlayerFromCurrentRoom(conn);
+    sendJson(conn, { type: 'room:left' });
     return;
   }
 
@@ -522,7 +543,7 @@ function handleMessage(ws: WebSocket, rawData: string): void {
 
   if (type === 'room:config') {
     if (room.hostId !== meta.playerId) {
-      sendJson(ws, { type: 'room:error', message: 'فقط صاحب الغرفة يمكنه تعديل الإعدادات.' });
+      sendJson(conn, { type: 'room:error', message: 'فقط صاحب الغرفة يمكنه تعديل الإعدادات.' });
       return;
     }
     if (room.status === 'playing') return;
@@ -584,11 +605,11 @@ function handleMessage(ws: WebSocket, rawData: string): void {
 
   if (type === 'room:start') {
     if (room.hostId !== meta.playerId) {
-      sendJson(ws, { type: 'room:error', message: 'فقط صاحب الغرفة يمكنه بدء الجولة.' });
+      sendJson(conn, { type: 'room:error', message: 'فقط صاحب الغرفة يمكنه بدء الجولة.' });
       return;
     }
     if (room.players.size < 2) {
-      sendJson(ws, {
+      sendJson(conn, {
         type: 'room:error',
         message: 'شارك كود الغرفة مع صاحبك أولاً — يجب وجود لاعبين على الأقل للبدء.',
       });
@@ -703,7 +724,7 @@ function handleMessage(ws: WebSocket, rawData: string): void {
     const target = room.players.get(targetId);
     if (!target) return;
     sender.blockedIds.add(target.id);
-    sendJson(ws, {
+    sendJson(conn, {
       type: 'player:blocked',
       targetId: target.id,
       targetName: target.name,
@@ -716,7 +737,7 @@ function handleMessage(ws: WebSocket, rawData: string): void {
     const targetId = typeof msg.targetId === 'string' ? msg.targetId : '';
     if (!targetId) return;
     sender.blockedIds.delete(targetId);
-    sendJson(ws, {
+    sendJson(conn, {
       type: 'player:unblocked',
       targetId,
       message: 'تم إلغاء الحظر بنجاح.',
@@ -726,7 +747,7 @@ function handleMessage(ws: WebSocket, rawData: string): void {
 
   if (type === 'room:ban') {
     if (room.hostId !== sender.id) {
-      sendJson(ws, {
+      sendJson(conn, {
         type: 'room:error',
         message: 'فقط صاحب الغرفة يمكنه طرد وحظر اللاعبين من الغرفة.',
       });
@@ -741,12 +762,12 @@ function handleMessage(ws: WebSocket, rawData: string): void {
     room.bannedClientUids.add(target.id);
     room.players.delete(target.id);
 
-    const targetMeta = clientMeta.get(target.ws);
+    const targetMeta = clientMeta.get(target.conn);
     if (targetMeta) {
       targetMeta.roomCode = null;
     }
 
-    sendJson(target.ws, {
+    sendJson(target.conn, {
       type: 'room:kicked',
       reason: 'تم حظرك وطردك من الغرفة بواسطة صاحب الغرفة.',
     });
@@ -755,7 +776,7 @@ function handleMessage(ws: WebSocket, rawData: string): void {
       playerId: target.id,
     });
     broadcastRoomState(room);
-    sendJson(ws, {
+    sendJson(conn, {
       type: 'room:ban_ack',
       targetId: target.id,
       targetName: target.name,
@@ -767,12 +788,12 @@ function handleMessage(ws: WebSocket, rawData: string): void {
   if (type === 'player:report') {
     const targetId = typeof msg.targetId === 'string' ? msg.targetId : '';
     if (!targetId || targetId === sender.id) {
-      sendJson(ws, { type: 'room:error', message: 'لا يمكن الإبلاغ عن نفسك.' });
+      sendJson(conn, { type: 'room:error', message: 'لا يمكن الإبلاغ عن نفسك.' });
       return;
     }
     const target = room.players.get(targetId);
     if (!target) {
-      sendJson(ws, { type: 'room:error', message: 'اللاعب غير موجود في الغرفة حالياً.' });
+      sendJson(conn, { type: 'room:error', message: 'اللاعب غير موجود في الغرفة حالياً.' });
       return;
     }
 
@@ -780,13 +801,13 @@ function handleMessage(ws: WebSocket, rawData: string): void {
       ? msg.reason
       : null;
     if (!reason) {
-      sendJson(ws, { type: 'room:error', message: 'يرجى اختيار سبب صحيح للإبلاغ.' });
+      sendJson(conn, { type: 'room:error', message: 'يرجى اختيار سبب صحيح للإبلاغ.' });
       return;
     }
 
     const pairKey = `${sender.id}:${target.id}`;
     if (room.reportedPairs.has(pairKey)) {
-      sendJson(ws, {
+      sendJson(conn, {
         type: 'room:error',
         message: 'لقد قمت بالإبلاغ عن هذا اللاعب مسبقاً في هذه الغرفة.',
       });
@@ -822,9 +843,9 @@ function handleMessage(ws: WebSocket, rawData: string): void {
       room.bannedClientUids.add(target.clientUid);
       room.bannedClientUids.add(target.id);
       room.players.delete(target.id);
-      const targetMeta = clientMeta.get(target.ws);
+      const targetMeta = clientMeta.get(target.conn);
       if (targetMeta) targetMeta.roomCode = null;
-      sendJson(target.ws, {
+      sendJson(target.conn, {
         type: 'room:kicked',
         reason: 'تم الإبلاغ عنك وحظرك من الغرفة بواسطة صاحب الغرفة.',
       });
@@ -835,7 +856,7 @@ function handleMessage(ws: WebSocket, rawData: string): void {
       broadcastRoomState(room);
     }
 
-    sendJson(ws, {
+    sendJson(conn, {
       type: 'report:ack',
       reportId,
       targetId: target.id,
@@ -870,7 +891,7 @@ function handleMessage(ws: WebSocket, rawData: string): void {
       ) {
         return;
       }
-      sendJson(target.ws, {
+      sendJson(target.conn, {
         type,
         fromId: sender.id,
         sdp: {
@@ -891,7 +912,7 @@ function handleMessage(ws: WebSocket, rawData: string): void {
       ) {
         return;
       }
-      sendJson(target.ws, {
+      sendJson(target.conn, {
         type: 'rtc:ice',
         fromId: sender.id,
         candidate: {
@@ -907,17 +928,255 @@ function handleMessage(ws: WebSocket, rawData: string): void {
   }
 }
 
+function flushHttpSessionPoll(session: HttpClientSession): void {
+  if (!session.pendingPoll) return;
+  const { res, timer } = session.pendingPoll;
+  session.pendingPoll = null;
+  clearTimeout(timer);
+  const events = session.queue.splice(0, session.queue.length);
+  if (!res.headersSent) {
+    res.json({ ok: true, events });
+  }
+}
+
+function enqueueHttpSessionEvent(session: HttpClientSession, payload: Record<string, unknown>): void {
+  if (session.closed) return;
+  // Coalesce consecutive peer:state telemetry for the same player so slow links stay fresh
+  if (payload.type === 'peer:state' && payload.telemetry && typeof payload.telemetry === 'object') {
+    const pid = (payload.telemetry as Record<string, unknown>).playerId;
+    if (typeof pid === 'string') {
+      const existingIdx = session.queue.findIndex(
+        (ev) =>
+          ev.type === 'peer:state' &&
+          ev.telemetry &&
+          typeof ev.telemetry === 'object' &&
+          (ev.telemetry as Record<string, unknown>).playerId === pid,
+      );
+      if (existingIdx >= 0) {
+        session.queue[existingIdx] = payload;
+        if (session.pendingPoll) flushHttpSessionPoll(session);
+        return;
+      }
+    }
+  }
+
+  session.queue.push(payload);
+  if (session.queue.length > MAX_HTTP_QUEUE_LEN) {
+    session.queue.splice(0, session.queue.length - MAX_HTTP_QUEUE_LEN);
+  }
+  if (session.pendingPoll) {
+    flushHttpSessionPoll(session);
+  }
+}
+
+function closeHttpSession(sessionId: string): void {
+  const session = httpSessions.get(sessionId);
+  if (!session) return;
+  session.closed = true;
+  httpSessions.delete(sessionId);
+  if (session.pendingPoll) {
+    const { res, timer } = session.pendingPoll;
+    session.pendingPoll = null;
+    clearTimeout(timer);
+    if (!res.headersSent) {
+      res.status(200).json({ ok: true, events: session.queue.splice(0) });
+    }
+  }
+  removePlayerFromCurrentRoom(session.conn);
+}
+
+function createWsConnection(ws: WebSocket): ClientConnection {
+  return {
+    kind: 'ws',
+    isOpen: () => ws.readyState === WebSocket.OPEN,
+    sendJson: (payload) => {
+      if (ws.readyState !== WebSocket.OPEN) return;
+      try {
+        ws.send(JSON.stringify(payload));
+      } catch {
+        // Ignore closed socket races
+      }
+    },
+    terminate: () => {
+      try {
+        ws.terminate();
+      } catch {
+        // Ignore
+      }
+    },
+  };
+}
+
+function createHttpSession(): HttpClientSession {
+  const sessionId = crypto.randomBytes(16).toString('hex');
+  const playerId = crypto.randomBytes(6).toString('hex');
+  const session: HttpClientSession = {
+    sessionId,
+    playerId,
+    conn: {
+      kind: 'http',
+      isOpen: () => !session.closed,
+      sendJson: (payload) => enqueueHttpSessionEvent(session, payload),
+      terminate: () => closeHttpSession(sessionId),
+    },
+    queue: [],
+    pendingPoll: null,
+    lastSeenAt: Date.now(),
+    closed: false,
+  };
+  clientMeta.set(session.conn, {
+    playerId,
+    roomCode: null,
+    alive: true,
+    msgCount: 0,
+    windowStart: Date.now(),
+  });
+  httpSessions.set(sessionId, session);
+  return session;
+}
+
+function cleanupStaleHttpSessions(): void {
+  const now = Date.now();
+  for (const [sid, session] of httpSessions.entries()) {
+    if (now - session.lastSeenAt > HTTP_SESSION_TTL_MS) {
+      closeHttpSession(sid);
+    }
+  }
+}
+
 async function startServer(): Promise<void> {
   const app = express();
   app.disable('x-powered-by');
-  app.use(express.json({ limit: '32kb' }));
+  app.use(express.json({ limit: '64kb' }));
+  app.use(express.text({ type: 'text/plain', limit: '8kb' }));
 
   app.get('/api/health', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
     res.json({
       ok: true,
       activeRooms: rooms.size,
       timestamp: Date.now(),
     });
+  });
+
+  // Real-time HTTP long-poll transport fallback (works behind iframe/HTTP2/proxy setups where WS upgrades fail)
+  app.post('/api/mp/connect', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    cleanupStaleHttpSessions();
+    if (httpSessions.size >= MAX_HTTP_SESSIONS) {
+      res.status(503).json({ ok: false, message: 'الخادم مزدحم حالياً، حاول بعد لحظات.' });
+      return;
+    }
+    const session = createHttpSession();
+    res.json({
+      ok: true,
+      sessionId: session.sessionId,
+      playerId: session.playerId,
+    });
+  });
+
+  app.post('/api/mp/send', (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const body = req.body as Record<string, unknown> | undefined;
+    const sessionId = typeof body?.sessionId === 'string' ? body.sessionId : '';
+    if (!/^[a-f0-9]{32}$/.test(sessionId)) {
+      res.status(400).json({ ok: false, error: 'invalid_session' });
+      return;
+    }
+    const session = httpSessions.get(sessionId);
+    if (!session || session.closed) {
+      res.status(404).json({ ok: false, error: 'session_expired' });
+      return;
+    }
+    session.lastSeenAt = Date.now();
+
+    const batch: unknown[] = Array.isArray(body?.messages)
+      ? body.messages.slice(0, 15)
+      : body?.message && typeof body.message === 'object'
+        ? [body.message]
+        : [];
+
+    for (const item of batch) {
+      if (item && typeof item === 'object' && !Array.isArray(item)) {
+        const raw = JSON.stringify(item);
+        if (raw.length <= MAX_WS_PAYLOAD_BYTES) {
+          handleMessage(session.conn, raw);
+        }
+      }
+    }
+
+    const events = session.queue.splice(0, session.queue.length);
+    res.json({ ok: true, events });
+  });
+
+  app.get('/api/mp/poll', (req, res) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+    res.setHeader('X-Accel-Buffering', 'no');
+    const sessionId = typeof req.query.sessionId === 'string' ? req.query.sessionId : '';
+    if (!/^[a-f0-9]{32}$/.test(sessionId)) {
+      res.status(400).json({ ok: false, error: 'invalid_session' });
+      return;
+    }
+    const session = httpSessions.get(sessionId);
+    if (!session || session.closed) {
+      res.status(404).json({ ok: false, error: 'session_expired' });
+      return;
+    }
+    session.lastSeenAt = Date.now();
+
+    if (session.queue.length > 0) {
+      const events = session.queue.splice(0, session.queue.length);
+      res.json({ ok: true, events });
+      return;
+    }
+
+    // Replace any previous stale pending poll safely
+    if (session.pendingPoll) {
+      const prev = session.pendingPoll;
+      session.pendingPoll = null;
+      clearTimeout(prev.timer);
+      if (!prev.res.headersSent) {
+        prev.res.json({ ok: true, events: [] });
+      }
+    }
+
+    const timer = setTimeout(() => {
+      if (session.pendingPoll?.res === res) {
+        session.pendingPoll = null;
+      }
+      if (!res.headersSent) {
+        res.json({ ok: true, events: [] });
+      }
+    }, HTTP_POLL_TIMEOUT_MS);
+
+    session.pendingPoll = { res, timer };
+
+    req.on('close', () => {
+      if (session.pendingPoll?.res === res) {
+        clearTimeout(session.pendingPoll.timer);
+        session.pendingPoll = null;
+      }
+    });
+  });
+
+  app.post('/api/mp/disconnect', (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    let sessionId = typeof req.query.sessionId === 'string' ? req.query.sessionId : '';
+    if (!sessionId && req.body && typeof req.body === 'object') {
+      const b = req.body as Record<string, unknown>;
+      if (typeof b.sessionId === 'string') sessionId = b.sessionId;
+    } else if (!sessionId && typeof req.body === 'string') {
+      try {
+        const parsed = JSON.parse(req.body) as Record<string, unknown>;
+        if (typeof parsed.sessionId === 'string') sessionId = parsed.sessionId;
+      } catch {
+        // Ignore malformed beacon body
+      }
+    }
+    if (/^[a-f0-9]{32}$/.test(sessionId)) {
+      closeHttpSession(sessionId);
+    }
+    res.json({ ok: true });
   });
 
   const httpServer = http.createServer(app);
@@ -928,9 +1187,13 @@ async function startServer(): Promise<void> {
     maxPayload: MAX_WS_PAYLOAD_BYTES,
   });
 
+  const wsConnMap = new WeakMap<WebSocket, ClientConnection>();
+
   wss.on('connection', (ws: WebSocket) => {
     const playerId = crypto.randomBytes(6).toString('hex');
-    clientMeta.set(ws, {
+    const conn = createWsConnection(ws);
+    wsConnMap.set(ws, conn);
+    clientMeta.set(conn, {
       playerId,
       roomCode: null,
       alive: true,
@@ -938,34 +1201,36 @@ async function startServer(): Promise<void> {
       windowStart: Date.now(),
     });
 
-    sendJson(ws, { type: 'connected', playerId });
+    sendJson(conn, { type: 'connected', playerId });
 
     ws.on('pong', () => {
-      const meta = clientMeta.get(ws);
+      const meta = clientMeta.get(conn);
       if (meta) meta.alive = true;
     });
 
     ws.on('message', (data) => {
       const text = typeof data === 'string' ? data : data.toString('utf8');
       if (text.length > MAX_WS_PAYLOAD_BYTES) return;
-      handleMessage(ws, text);
+      handleMessage(conn, text);
     });
 
     ws.on('close', () => {
-      removePlayerFromCurrentRoom(ws);
+      removePlayerFromCurrentRoom(conn);
     });
 
     ws.on('error', () => {
-      removePlayerFromCurrentRoom(ws);
+      removePlayerFromCurrentRoom(conn);
     });
   });
 
   const heartbeat = setInterval(() => {
     for (const ws of wss.clients) {
-      const meta = clientMeta.get(ws);
+      const conn = wsConnMap.get(ws);
+      if (!conn) continue;
+      const meta = clientMeta.get(conn);
       if (!meta) continue;
       if (!meta.alive) {
-        removePlayerFromCurrentRoom(ws);
+        removePlayerFromCurrentRoom(conn);
         ws.terminate();
         continue;
       }
@@ -976,6 +1241,7 @@ async function startServer(): Promise<void> {
         // Ignore ping errors
       }
     }
+    cleanupStaleHttpSessions();
     cleanupStaleRooms();
   }, HEARTBEAT_INTERVAL_MS);
 

@@ -74,10 +74,19 @@ function getWebSocketUrl(): string {
 
 export class MultiplayerClient {
   private ws: WebSocket | null = null;
+  private transport: 'none' | 'ws' | 'http' = 'none';
+  private preferHttpTransport = false;
+  private httpSessionId: string | null = null;
+  private httpPollAbort: AbortController | null = null;
+  private httpSendQueue: Record<string, unknown>[] = [];
+  private httpSendInFlight = false;
+  private httpPollActive = false;
+
   private connectPromise: Promise<void> | null = null;
   private reconnectTimer: number | null = null;
   private pingTimer: number | null = null;
   private disposed = false;
+  private beforeUnloadHandler: (() => void) | null = null;
 
   private playerId: string | null = null;
   private currentRoom: MultiplayerRoomState | null = null;
@@ -99,6 +108,12 @@ export class MultiplayerClient {
 
   constructor(callbacks: MultiplayerClientCallbacks) {
     this.callbacks = callbacks;
+    this.beforeUnloadHandler = () => {
+      this.sendHttpDisconnectBeacon();
+    };
+    if (typeof window !== 'undefined') {
+      window.addEventListener('beforeunload', this.beforeUnloadHandler);
+    }
   }
 
   public getPlayerId(): string | null {
@@ -110,79 +125,313 @@ export class MultiplayerClient {
   }
 
   public isConnected(): boolean {
-    return this.ws !== null && this.ws.readyState === WebSocket.OPEN;
+    if (this.transport === 'ws') {
+      return this.ws !== null && this.ws.readyState === WebSocket.OPEN;
+    }
+    if (this.transport === 'http') {
+      return this.httpSessionId !== null;
+    }
+    return false;
   }
 
   public async ensureConnected(): Promise<void> {
     if (this.disposed) return;
-    if (this.ws && this.ws.readyState === WebSocket.OPEN) return;
+    if (this.isConnected()) return;
     if (this.connectPromise) return this.connectPromise;
 
-    this.connectPromise = new Promise<void>((resolve, reject) => {
-      try {
-        const ws = new WebSocket(getWebSocketUrl());
-        this.ws = ws;
-
-        let settled = false;
-        const timeout = window.setTimeout(() => {
-          if (!settled) {
-            settled = true;
-            this.connectPromise = null;
-            reject(new Error('انتهى وقت الاتصال بخادم اللعب الجماعي'));
-          }
-        }, 7000);
-
-        ws.onopen = () => {
-          window.clearTimeout(timeout);
-          if (!settled) {
-            settled = true;
-            this.connectPromise = null;
-            resolve();
-          }
-          this.startKeepalive();
-        };
-
-        ws.onmessage = (ev) => {
-          if (typeof ev.data !== 'string') return;
-          this.handleServerMessage(ev.data);
-        };
-
-        ws.onerror = () => {
-          if (!settled) {
-            settled = true;
-            window.clearTimeout(timeout);
-            this.connectPromise = null;
-            reject(new Error('تعذر الاتصال بخادم اللعب الجماعي'));
-          }
-        };
-
-        ws.onclose = () => {
-          window.clearTimeout(timeout);
-          this.stopKeepalive();
-          this.ws = null;
-          this.connectPromise = null;
-          this.callbacks.onConnectionChange?.(false, this.playerId);
-
-          if (this.currentRoom) {
-            this.cleanupAllVoicePeers();
-            this.currentRoom = null;
-            this.callbacks.onRoomUpdate?.(null);
-            this.callbacks.onError?.('انقطع الاتصال بالغرفة، يمكنك إعادة الدخول بالكود.');
-          }
-        };
-      } catch (err) {
-        this.connectPromise = null;
-        reject(err instanceof Error ? err : new Error('تعذر فتح اتصال WebSocket'));
+    this.connectPromise = (async () => {
+      // 1) Try native WebSocket first (fast 2.5s timeout) unless WS already failed in this session
+      if (!this.preferHttpTransport) {
+        try {
+          await this.connectWebSocket();
+          return;
+        } catch {
+          // Proxy/iframe/mobile network rejected WS upgrade — fall back seamlessly to real-time HTTP
+          this.preferHttpTransport = true;
+        }
       }
+
+      // 2) Real-time HTTP long-poll transport over same-origin HTTPS (works through all proxies & iframes)
+      await this.connectHttpTransport();
+    })().finally(() => {
+      this.connectPromise = null;
     });
 
     return this.connectPromise;
   }
 
+  private connectWebSocket(): Promise<void> {
+    return new Promise<void>((resolve, reject) => {
+      let ws: WebSocket;
+      try {
+        ws = new WebSocket(getWebSocketUrl());
+      } catch (err) {
+        reject(err instanceof Error ? err : new Error('تعذر فتح اتصال WebSocket'));
+        return;
+      }
+
+      let settled = false;
+      const cleanupEarly = () => {
+        ws.onopen = null;
+        ws.onmessage = null;
+        ws.onerror = null;
+        ws.onclose = null;
+        try {
+          ws.close();
+        } catch {
+          // Ignore
+        }
+      };
+
+      const timeout = window.setTimeout(() => {
+        if (!settled) {
+          settled = true;
+          cleanupEarly();
+          reject(new Error('WS_TIMEOUT'));
+        }
+      }, 2500);
+
+      ws.onopen = () => {
+        window.clearTimeout(timeout);
+        if (this.disposed) {
+          cleanupEarly();
+          reject(new Error('DISPOSED'));
+          return;
+        }
+        if (!settled) {
+          settled = true;
+          this.ws = ws;
+          this.transport = 'ws';
+          this.startKeepalive();
+          resolve();
+        }
+      };
+
+      ws.onmessage = (ev) => {
+        if (typeof ev.data !== 'string') return;
+        this.handleServerMessage(ev.data);
+      };
+
+      ws.onerror = () => {
+        if (!settled) {
+          settled = true;
+          window.clearTimeout(timeout);
+          cleanupEarly();
+          reject(new Error('WS_ERROR'));
+        }
+      };
+
+      ws.onclose = () => {
+        window.clearTimeout(timeout);
+        if (!settled) {
+          settled = true;
+          cleanupEarly();
+          reject(new Error('WS_CLOSED_EARLY'));
+          return;
+        }
+        if (this.ws === ws) {
+          this.ws = null;
+          if (this.transport === 'ws') {
+            this.handleTransportDropped();
+          }
+        }
+      };
+    });
+  }
+
+  private async connectHttpTransport(): Promise<void> {
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), 8000);
+    try {
+      const res = await fetch('/api/mp/connect', {
+        method: 'POST',
+        credentials: 'include',
+        cache: 'no-store',
+        headers: { 'Content-Type': 'application/json' },
+        body: '{}',
+        signal: controller.signal,
+      });
+
+      if (!res.ok) {
+        throw new Error(`HTTP_${res.status}`);
+      }
+      const data = (await res.json()) as {
+        ok?: boolean;
+        sessionId?: string;
+        playerId?: string;
+        message?: string;
+      };
+      if (!data.ok || typeof data.sessionId !== 'string' || typeof data.playerId !== 'string') {
+        throw new Error(data.message || 'INVALID_CONNECT_RESPONSE');
+      }
+      if (this.disposed) return;
+
+      this.httpSessionId = data.sessionId;
+      this.playerId = data.playerId;
+      this.transport = 'http';
+      this.httpSendQueue = [];
+      this.callbacks.onConnectionChange?.(true, this.playerId);
+      this.startHttpPollLoop();
+    } catch {
+      throw new Error('تعذر الاتصال بخادم اللعب الجماعي. تأكد من اتصالك بالإنترنت ثم حاول مرة أخرى.');
+    } finally {
+      window.clearTimeout(timer);
+    }
+  }
+
+  private handleTransportDropped(): void {
+    this.stopKeepalive();
+    this.stopHttpPollLoop();
+    this.transport = 'none';
+    this.httpSessionId = null;
+    this.httpSendQueue = [];
+    this.callbacks.onConnectionChange?.(false, this.playerId);
+
+    if (this.currentRoom) {
+      this.cleanupAllVoicePeers();
+      this.currentRoom = null;
+      this.callbacks.onRoomUpdate?.(null);
+      this.callbacks.onError?.('انقطع الاتصال بالغرفة، يمكنك إعادة الدخول بالكود.');
+    }
+  }
+
+  private startHttpPollLoop(): void {
+    if (this.httpPollActive) return;
+    this.httpPollActive = true;
+    void this.runHttpPollLoop();
+  }
+
+  private stopHttpPollLoop(): void {
+    this.httpPollActive = false;
+    if (this.httpPollAbort) {
+      try {
+        this.httpPollAbort.abort();
+      } catch {
+        // Ignore
+      }
+      this.httpPollAbort = null;
+    }
+  }
+
+  private async runHttpPollLoop(): Promise<void> {
+    let consecutiveFailures = 0;
+    while (!this.disposed && this.httpPollActive && this.transport === 'http' && this.httpSessionId) {
+      const sid = this.httpSessionId;
+      const controller = new AbortController();
+      this.httpPollAbort = controller;
+      try {
+        const res = await fetch(`/api/mp/poll?sessionId=${encodeURIComponent(sid)}`, {
+          method: 'GET',
+          credentials: 'include',
+          cache: 'no-store',
+          signal: controller.signal,
+        });
+
+        if (this.disposed || !this.httpPollActive || this.httpSessionId !== sid) break;
+
+        if (res.status === 404 || res.status === 400) {
+          this.handleTransportDropped();
+          break;
+        }
+        if (!res.ok) {
+          throw new Error(`POLL_${res.status}`);
+        }
+
+        const data = (await res.json()) as { ok?: boolean; events?: Record<string, unknown>[] };
+        consecutiveFailures = 0;
+        if (Array.isArray(data.events)) {
+          for (const ev of data.events) {
+            if (ev && typeof ev === 'object') {
+              this.handleServerMessageObj(ev);
+            }
+          }
+        }
+      } catch (err) {
+        if (this.disposed || !this.httpPollActive || this.httpSessionId !== sid) break;
+        if (err instanceof DOMException && err.name === 'AbortError') break;
+        consecutiveFailures += 1;
+        if (consecutiveFailures >= 5) {
+          this.handleTransportDropped();
+          break;
+        }
+        await new Promise((r) => window.setTimeout(r, 600 * consecutiveFailures));
+      } finally {
+        if (this.httpPollAbort === controller) {
+          this.httpPollAbort = null;
+        }
+      }
+    }
+    this.httpPollActive = false;
+  }
+
+  private flushHttpSendQueue(): void {
+    if (this.httpSendInFlight || this.transport !== 'http' || !this.httpSessionId) return;
+    if (this.httpSendQueue.length === 0) return;
+    void this.drainHttpSendQueue();
+  }
+
+  private async drainHttpSendQueue(): Promise<void> {
+    this.httpSendInFlight = true;
+    try {
+      while (!this.disposed && this.transport === 'http' && this.httpSessionId && this.httpSendQueue.length > 0) {
+        const sid = this.httpSessionId;
+        const batch = this.httpSendQueue.splice(0, 15);
+        try {
+          const res = await fetch('/api/mp/send', {
+            method: 'POST',
+            credentials: 'include',
+            cache: 'no-store',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ sessionId: sid, messages: batch }),
+          });
+          if (res.status === 404 || res.status === 400) {
+            this.handleTransportDropped();
+            break;
+          }
+          if (res.ok) {
+            const data = (await res.json()) as { ok?: boolean; events?: Record<string, unknown>[] };
+            if (Array.isArray(data.events)) {
+              for (const ev of data.events) {
+                if (ev && typeof ev === 'object') {
+                  this.handleServerMessageObj(ev);
+                }
+              }
+            }
+          }
+        } catch {
+          // Brief pause on transient send error; poll loop manages full disconnect
+          await new Promise((r) => window.setTimeout(r, 250));
+        }
+      }
+    } finally {
+      this.httpSendInFlight = false;
+    }
+  }
+
+  private sendHttpDisconnectBeacon(): void {
+    const sid = this.httpSessionId;
+    if (!sid) return;
+    try {
+      if (typeof navigator !== 'undefined' && typeof navigator.sendBeacon === 'function') {
+        navigator.sendBeacon('/api/mp/disconnect', JSON.stringify({ sessionId: sid }));
+      } else {
+        void fetch('/api/mp/disconnect', {
+          method: 'POST',
+          credentials: 'include',
+          keepalive: true,
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ sessionId: sid }),
+        });
+      }
+    } catch {
+      // Ignore unload beacon errors
+    }
+  }
+
   private startKeepalive(): void {
     this.stopKeepalive();
     this.pingTimer = window.setInterval(() => {
-      if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+      if (this.transport === 'ws' && this.ws && this.ws.readyState === WebSocket.OPEN) {
         this.sendRaw({ type: 'ping' });
       }
     }, 20_000);
@@ -200,11 +449,31 @@ export class MultiplayerClient {
   }
 
   private sendRaw(payload: Record<string, unknown>): void {
-    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
-    try {
-      this.ws.send(JSON.stringify(payload));
-    } catch {
-      // Ignore send errors on closing socket
+    if (this.transport === 'ws') {
+      if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+      try {
+        this.ws.send(JSON.stringify(payload));
+      } catch {
+        // Ignore send errors on closing socket
+      }
+      return;
+    }
+
+    if (this.transport === 'http' && this.httpSessionId) {
+      // Coalesce queued player:state telemetry so HTTP never sends stale positions
+      if (payload.type === 'player:state') {
+        const idx = this.httpSendQueue.findIndex((m) => m.type === 'player:state');
+        if (idx >= 0) {
+          this.httpSendQueue[idx] = payload;
+          this.flushHttpSendQueue();
+          return;
+        }
+      }
+      this.httpSendQueue.push(payload);
+      if (this.httpSendQueue.length > 60) {
+        this.httpSendQueue.splice(0, this.httpSendQueue.length - 60);
+      }
+      this.flushHttpSendQueue();
     }
   }
 
@@ -220,11 +489,16 @@ export class MultiplayerClient {
   private handleServerMessage(raw: string): void {
     let msg: Record<string, unknown>;
     try {
-      msg = JSON.parse(raw) as Record<string, unknown>;
+      const parsed = JSON.parse(raw);
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return;
+      msg = parsed as Record<string, unknown>;
     } catch {
       return;
     }
+    this.handleServerMessageObj(msg);
+  }
 
+  private handleServerMessageObj(msg: Record<string, unknown>): void {
     const type = typeof msg.type === 'string' ? msg.type : '';
 
     if (type === 'connected') {
@@ -892,7 +1166,16 @@ export class MultiplayerClient {
 
   public dispose(): void {
     this.disposed = true;
+    if (this.beforeUnloadHandler && typeof window !== 'undefined') {
+      window.removeEventListener('beforeunload', this.beforeUnloadHandler);
+      this.beforeUnloadHandler = null;
+    }
     this.stopKeepalive();
+    this.stopHttpPollLoop();
+    this.sendHttpDisconnectBeacon();
+    this.httpSessionId = null;
+    this.httpSendQueue = [];
+    this.transport = 'none';
     this.cleanupVoiceCompletely();
     if (this.ws) {
       try {
