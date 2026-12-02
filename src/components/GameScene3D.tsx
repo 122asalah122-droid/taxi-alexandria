@@ -79,8 +79,6 @@ import {
   HudSnapshot,
   InspectionVerdict,
   LicenseFieldId,
-  MultiplayerRemoteTelemetry,
-  MultiplayerRoomState,
   PlayerProgress,
   PlayerVehicleKind,
   RaceConfig,
@@ -101,20 +99,6 @@ interface GameScene3DProps {
   raceConfig?: RaceConfig;
   checkpointConfig?: CheckpointConfig;
   runId: number;
-  multiplayerRoom?: MultiplayerRoomState | null;
-  localPlayerId?: string | null;
-  remotePlayersRef?: React.MutableRefObject<Map<string, MultiplayerRemoteTelemetry>>;
-  onLocalMultiplayerState?: (telemetry: {
-    z: number;
-    laneOffset: number;
-    speedKmh: number;
-    yaw: number;
-    travelDir: -1 | 1;
-    points: number;
-    earnings: number;
-    distanceM: number;
-    raceLap: number;
-  }) => void;
   onHudUpdate: (snapshot: HudSnapshot) => void;
   onGameOver: (summary: RunSummary) => void;
   onCycleCamera: () => void;
@@ -239,10 +223,6 @@ export const GameScene3D: React.FC<GameScene3DProps> = ({
   raceConfig,
   checkpointConfig,
   runId,
-  multiplayerRoom = null,
-  localPlayerId = null,
-  remotePlayersRef,
-  onLocalMultiplayerState,
   onHudUpdate,
   onGameOver,
   onCycleCamera,
@@ -373,15 +353,6 @@ export const GameScene3D: React.FC<GameScene3DProps> = ({
 
   const walletRef = useRef(progress.wallet);
   walletRef.current = progress.wallet;
-
-  const multiplayerRoomRef = useRef<MultiplayerRoomState | null>(multiplayerRoom);
-  multiplayerRoomRef.current = multiplayerRoom;
-
-  const localPlayerIdRef = useRef<string | null>(localPlayerId);
-  localPlayerIdRef.current = localPlayerId;
-
-  const onLocalMultiplayerStateRef = useRef(onLocalMultiplayerState);
-  onLocalMultiplayerStateRef.current = onLocalMultiplayerState;
 
   const [headlightMode, setHeadlightMode] = useState<'off' | 'low' | 'high'>(() =>
     atmosphere === 'night' ? 'high' : atmosphere === 'sunset' ? 'low' : 'off',
@@ -3760,28 +3731,11 @@ export const GameScene3D: React.FC<GameScene3DProps> = ({
       progress.upgrades.brakes * 16 +
       (isMotoDrivingMode ? activeMotoModel.brakeBonus : (activeTaxiLevel.level - 1) * 6);
 
-    const mpStartSlot = (() => {
-      const rm = multiplayerRoomRef.current;
-      const myId = localPlayerIdRef.current;
-      if (!rm || !myId) return -1;
-      const me = rm.players.find((p) => p.id === myId);
-      return me ? me.slotIndex : -1;
-    })();
-    const MP_START_LANES = [FORWARD_LANE_XS[0], FORWARD_LANE_XS[2], FORWARD_LANE_XS[1], FORWARD_LANE_XS[1]];
-    const MP_START_ZS = [8, 8, 16, 0];
-    const startLaneOffset =
-      mpStartSlot >= 0 ? MP_START_LANES[mpStartSlot % MP_START_LANES.length] : FORWARD_LANE_XS[1];
-    const startZPos = isCheckpointMode
-      ? -260
-      : mpStartSlot >= 0
-        ? MP_START_ZS[mpStartSlot % MP_START_ZS.length]
-        : 8;
-
     let nextEntityId = 1;
     const sim = {
-      laneOffset: startLaneOffset,
+      laneOffset: FORWARD_LANE_XS[1],
       latVel: 0,
-      z: startZPos,
+      z: isCheckpointMode ? -260 : 8,
       travelDir: -1 as -1 | 1,
       headingOffset: 0,
       tilt: 0,
@@ -7194,202 +7148,6 @@ export const GameScene3D: React.FC<GameScene3DProps> = ({
     let drsAccumDt = 0;
     let tabHidden = typeof document !== 'undefined' && document.hidden;
 
-    // Live 3D Remote Multiplayer Vehicles (2-player & 4-player rooms)
-    interface RemotePlayerVisual {
-      rig: PlayerVehicleRig;
-      labelSprite: THREE.Sprite;
-      labelTex: THREE.CanvasTexture;
-      labelMat: THREE.SpriteMaterial;
-      lastLabelKey: string;
-      curZ: number;
-      curLane: number;
-      curYaw: number;
-      curSpeedKmh: number;
-    }
-    const remoteVisuals = new Map<string, RemotePlayerVisual>();
-    let mpEmitAccum = 0;
-
-    const drawRemoteNameplate = (
-      canvas: HTMLCanvasElement,
-      name: string,
-      micEnabled: boolean,
-      speaking: boolean,
-    ) => {
-      const ctx2d = canvas.getContext('2d');
-      if (!ctx2d) return;
-      ctx2d.clearRect(0, 0, canvas.width, canvas.height);
-      ctx2d.fillStyle = speaking ? 'rgba(16, 185, 129, 0.92)' : 'rgba(9, 13, 22, 0.86)';
-      ctx2d.strokeStyle = speaking ? '#a7f3d0' : '#ffd700';
-      ctx2d.lineWidth = 5;
-      ctx2d.beginPath();
-      ctx2d.roundRect(8, 8, canvas.width - 16, canvas.height - 16, 22);
-      ctx2d.fill();
-      ctx2d.stroke();
-
-      ctx2d.fillStyle = speaking ? '#022c22' : '#ffffff';
-      ctx2d.font = 'bold 34px sans-serif';
-      ctx2d.textAlign = 'center';
-      ctx2d.textBaseline = 'middle';
-      const micBadge = speaking ? '🎙️ ' : micEnabled ? '🎤 ' : '';
-      ctx2d.fillText(`${micBadge}${name.slice(0, 18)}`, canvas.width / 2, canvas.height / 2 + 2);
-    };
-
-    const syncRemoteMultiplayerVehicles = (dt: number) => {
-      const rm = multiplayerRoomRef.current;
-      const myId = localPlayerIdRef.current;
-
-      if (!rm || !myId) {
-        if (remoteVisuals.size > 0) {
-          for (const rv of remoteVisuals.values()) {
-            scene.remove(rv.rig.group);
-            rv.labelTex.dispose();
-            rv.labelMat.dispose();
-            disposeObject3D(rv.rig.group);
-          }
-          remoteVisuals.clear();
-        }
-        return;
-      }
-
-      const activeRemoteIds = new Set<string>();
-      for (const p of rm.players) {
-        if (p.id === myId) continue;
-        activeRemoteIds.add(p.id);
-
-        let rv = remoteVisuals.get(p.id);
-        if (!rv) {
-          const motoDef = getMotoById(p.motoId);
-          const isRemoteMoto = p.vehicleKind === 'vespa' || p.vehicleKind === 'black_supermoto';
-          const rig = buildPlayerVehicle3D(
-            p.vehicleKind,
-            p.taxiLevel,
-            rm.mode === 'race',
-            maxAniso,
-            'alex_blue',
-            isRemoteMoto
-              ? {
-                  paintHex: p.bikePaintHex ?? motoDef.paintHex,
-                  accentHex: motoDef.accentHex,
-                  isVespa: p.vehicleKind === 'vespa' || motoDef.isVespa,
-                }
-              : undefined,
-          );
-          rig.setPovMode?.(false);
-
-          const canvas = document.createElement('canvas');
-          canvas.width = 512;
-          canvas.height = 96;
-          drawRemoteNameplate(canvas, p.name, p.micEnabled, p.speaking);
-          const labelTex = new THREE.CanvasTexture(canvas);
-          labelTex.colorSpace = THREE.SRGBColorSpace;
-          const labelMat = new THREE.SpriteMaterial({
-            map: labelTex,
-            transparent: true,
-            depthTest: false,
-          });
-          const labelSprite = new THREE.Sprite(labelMat);
-          labelSprite.scale.set(4.6, 0.88, 1);
-          labelSprite.position.set(0, isRemoteMoto ? 2.4 : 2.85, 0);
-          labelSprite.renderOrder = 20;
-          rig.group.add(labelSprite);
-
-          const initLane = MP_START_LANES[p.slotIndex % MP_START_LANES.length];
-          const initZ = MP_START_ZS[p.slotIndex % MP_START_ZS.length];
-          rig.group.position.set(
-            getRoadCenterX(initZ) + initLane,
-            getPlayerSurfaceHeightAt(initZ, initLane),
-            initZ,
-          );
-          scene.add(rig.group);
-
-          rv = {
-            rig,
-            labelSprite,
-            labelTex,
-            labelMat,
-            lastLabelKey: `${p.name}|${p.micEnabled}|${p.speaking}`,
-            curZ: initZ,
-            curLane: initLane,
-            curYaw: 0,
-            curSpeedKmh: 0,
-          };
-          remoteVisuals.set(p.id, rv);
-        } else {
-          const nextKey = `${p.name}|${p.micEnabled}|${p.speaking}`;
-          if (nextKey !== rv.lastLabelKey) {
-            rv.lastLabelKey = nextKey;
-            drawRemoteNameplate(
-              rv.labelTex.image as HTMLCanvasElement,
-              p.name,
-              p.micEnabled,
-              p.speaking,
-            );
-            rv.labelTex.needsUpdate = true;
-          }
-        }
-
-        const tel = remotePlayersRef?.current.get(p.id);
-        if (tel) {
-          const jumpDist = Math.abs(tel.z - rv.curZ);
-          if (jumpDist > 45) {
-            rv.curZ = tel.z;
-            rv.curLane = tel.laneOffset;
-          } else {
-            rv.curZ = THREE.MathUtils.damp(rv.curZ, tel.z, 12, dt);
-            rv.curLane = THREE.MathUtils.damp(rv.curLane, tel.laneOffset, 12, dt);
-          }
-          rv.curYaw = THREE.MathUtils.damp(rv.curYaw, tel.yaw, 12, dt);
-          rv.curSpeedKmh = tel.speedKmh;
-        }
-
-        const rx = getRoadCenterX(rv.curZ) + rv.curLane;
-        const ry = getPlayerSurfaceHeightAt(rv.curZ, rv.curLane);
-        rv.rig.group.position.set(rx, ry, rv.curZ);
-        rv.rig.group.rotation.y =
-          getRoadYawAt(rv.curZ) + (tel?.travelDir === 1 ? Math.PI : 0) + rv.curYaw;
-
-        const wheelSpin = (rv.curSpeedKmh / 3.6) * dt * 2.4;
-        for (const w of rv.rig.wheels) {
-          w.rotation.x -= wheelSpin;
-        }
-      }
-
-      // Remove disconnected peers cleanly
-      for (const [id, rv] of Array.from(remoteVisuals.entries())) {
-        if (!activeRemoteIds.has(id)) {
-          scene.remove(rv.rig.group);
-          rv.labelTex.dispose();
-          rv.labelMat.dispose();
-          disposeObject3D(rv.rig.group);
-          remoteVisuals.delete(id);
-        }
-      }
-
-      // Emit local telemetry at ~15 Hz during active play
-      if (gameStateRef.current === 'PLAYING' && onLocalMultiplayerStateRef.current) {
-        mpEmitAccum += dt;
-        if (mpEmitAccum >= 0.066) {
-          mpEmitAccum = 0;
-          const rawDistM = Math.max(0, Math.round(-sim.z));
-          const lapNow =
-            isRaceMode && activeTrack
-              ? Math.min(activeTrack.laps, 1 + Math.floor(rawDistM / activeTrack.lapRenderM))
-              : 1;
-          onLocalMultiplayerStateRef.current({
-            z: sim.z,
-            laneOffset: sim.laneOffset,
-            speedKmh: Math.round(Math.abs(sim.speedKmh)),
-            yaw: sim.headingOffset,
-            travelDir: sim.travelDir,
-            points: sim.points,
-            earnings: sim.earnings,
-            distanceM: rawDistM,
-            raceLap: lapNow,
-          });
-        }
-      }
-    };
-
     const tick = () => {
       if (disposed) return;
       if (tabHidden) {
@@ -7419,7 +7177,6 @@ export const GameScene3D: React.FC<GameScene3DProps> = ({
       }
 
       stepSimulation(dt);
-      syncRemoteMultiplayerVehicles(dt);
       updateCamera(dt);
       renderLiveMirror();
       renderer.render(scene, camera);
@@ -7466,12 +7223,6 @@ export const GameScene3D: React.FC<GameScene3DProps> = ({
       resizeObserver?.disconnect();
       renderer.domElement.removeEventListener('webglcontextlost', onContextLost);
       renderer.domElement.removeEventListener('webglcontextrestored', onContextRestored);
-
-      for (const rv of remoteVisuals.values()) {
-        rv.labelTex.dispose();
-        rv.labelMat.dispose();
-      }
-      remoteVisuals.clear();
 
       disposeObject3D(scene);
       sharedViolatorGeo.dispose();

@@ -21,7 +21,6 @@ import {
   Sun,
   Sunset,
   TrendingUp,
-  Users,
   Volume2,
   Wrench,
   Zap,
@@ -92,7 +91,6 @@ interface MotoGarageScreenProps {
   onBuyMoto: (motoId: RaceBikeId, price: number) => void;
   onBuyUpgrade: (key: keyof UpgradeLevels, cost: number) => void;
   onLaunchCorniche: (tuning: MotoTuningConfig) => void;
-  onOpenMultiplayer?: () => void;
   onBackToMenu: () => void;
 }
 
@@ -119,7 +117,6 @@ export const MotoGarageScreen: React.FC<MotoGarageScreenProps> = ({
   onBuyMoto,
   onBuyUpgrade,
   onLaunchCorniche,
-  onOpenMultiplayer,
   onBackToMenu,
 }) => {
   const savedTuning: MotoTuningConfig = progress.motoTuning ?? DEFAULT_MOTO_TUNING;
@@ -1080,16 +1077,6 @@ export const MotoGarageScreen: React.FC<MotoGarageScreenProps> = ({
 
         {/* Left: Bike Switcher + Day/Night Toggle + Rev Engine Test */}
         <div className="pointer-events-auto flex items-center gap-1.5 sm:gap-2 flex-wrap justify-end">
-          {onOpenMultiplayer && (
-            <button
-              type="button"
-              onClick={onOpenMultiplayer}
-              className="min-h-[42px] px-3 rounded-xl bg-[#172338]/95 hover:bg-[#1f314e] border border-[#ffd700] text-[#ffd700] text-xs font-black flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors"
-            >
-              <Users className="w-3.5 h-3.5" />
-              <span>غرفة موتوسيكل بكود</span>
-            </button>
-          )}
           {/* Chassis Switcher: Sport Moto vs Classic Vespa */}
           <div className="flex rounded-xl bg-[#0B111E]/95 border border-white/15 p-1">
             <button

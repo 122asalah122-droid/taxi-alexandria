@@ -2,17 +2,12 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowRight,
-  Ban,
   Camera,
   Flag,
   Fuel,
   Gift,
-  HeadphoneOff,
-  Headphones,
   Lock,
   MapPin,
-  Mic,
-  MicOff,
   Moon,
   Pause,
   Play,
@@ -32,11 +27,8 @@ import { GameScene3D } from './components/GameScene3D';
 import { GarageView } from './components/GarageView';
 import { LandmarksView } from './components/LandmarksView';
 import { MotoGarageScreen } from './components/MotoGarageScreen';
-import { MultiplayerRoomModal } from './components/MultiplayerRoomModal';
-import { PlayerModerationModal } from './components/PlayerModerationModal';
 import { RaceSetupScreen } from './components/RaceSetupScreen';
 import { SeaSoundButton } from './components/SeaSoundButton';
-import { MultiplayerClient } from './game/multiplayerClient';
 import {
   ADMOB_CONFIG,
   getRewardedAdQuotaStatus,
@@ -83,17 +75,10 @@ import {
   GameState,
   HudSnapshot,
   MotoTuningConfig,
-  MultiplayerMaxPlayers,
-  MultiplayerMode,
-  MultiplayerPlayerInfo,
-  MultiplayerRemoteTelemetry,
-  MultiplayerRoomState,
   PlayerProgress,
   PlayerVehicleKind,
   RaceBikeId,
   RaceConfig,
-  RaceTrackId,
-  ReportReasonId,
   RunSummary,
   UpgradeLevels,
 } from './game/types';
@@ -192,259 +177,7 @@ export default function App() {
   const creditedEarningsRef = useRef(0);
   const creditedTripsRef = useRef(0);
 
-  // Real-time 2-Player / 4-Player Code Rooms + Live WebRTC Microphone State
-  const [mpModalOpen, setMpModalOpen] = useState(false);
-  const [mpInitialMode, setMpInitialMode] = useState<MultiplayerMode>('taxi_classic');
-  const [mpRoom, setMpRoom] = useState<MultiplayerRoomState | null>(null);
-  const [mpPlayerId, setMpPlayerId] = useState<string | null>(null);
-  const [mpBusy, setMpBusy] = useState(false);
-  const [mpError, setMpError] = useState<string | null>(null);
-  const [mpNotice, setMpNotice] = useState<string | null>(null);
-  const mpNoticeTimerRef = useRef<number | null>(null);
-  const [blockedPlayerIds, setBlockedPlayerIds] = useState<string[]>([]);
-  const [moderationTarget, setModerationTarget] = useState<{
-    player: MultiplayerPlayerInfo;
-    action: 'block' | 'report';
-  } | null>(null);
-  const [micEnabled, setMicEnabled] = useState(false);
-  const [speakerMuted, setSpeakerMuted] = useState(false);
-  const [micError, setMicError] = useState<string | null>(null);
-
-  const showMpNotice = useCallback((msg: string) => {
-    setMpNotice(msg);
-    if (mpNoticeTimerRef.current !== null) {
-      window.clearTimeout(mpNoticeTimerRef.current);
-    }
-    mpNoticeTimerRef.current = window.setTimeout(() => {
-      setMpNotice(null);
-    }, 5000);
-  }, []);
-  const remotePlayersRef = useRef<Map<string, MultiplayerRemoteTelemetry>>(new Map());
-  const mpClientRef = useRef<MultiplayerClient | null>(null);
-  const progressRef = useRef(progress);
-  progressRef.current = progress;
-  const raceConfigRef = useRef(raceConfig);
-  raceConfigRef.current = raceConfig;
-
   const adsRemoved = Boolean(progress.adsRemoved);
-
-  // Automatically silence background sea/ambient music during 2-player and 4-player multiplayer
-  useEffect(() => {
-    soundFX.setMultiplayerVoiceMode(Boolean(mpRoom));
-  }, [mpRoom]);
-
-  // Initialize persistent WebSocket + WebRTC Multiplayer Client once
-  useEffect(() => {
-    const client = new MultiplayerClient({
-      onConnectionChange: (_connected, pid) => {
-        if (pid) setMpPlayerId(pid);
-      },
-      onRoomUpdate: (room) => {
-        setMpRoom(room);
-        setMpBusy(false);
-        if (room) {
-          setMpError(null);
-        } else {
-          remotePlayersRef.current.clear();
-        }
-      },
-      onMatchStarted: (room) => {
-        remotePlayersRef.current.clear();
-        client.unlockRemoteAudioPlayback();
-        soundFX.setMultiplayerVoiceMode(true);
-        creditedEarningsRef.current = 0;
-        creditedTripsRef.current = 0;
-
-        const curProgress = progressRef.current;
-        const activeMoto = getMotoById(curProgress.selectedMotoId);
-        setAtmosphere(room.atmosphere);
-
-        if (room.mode === 'taxi_classic') {
-          setMode('taxi_classic');
-          setPlayerVehicleKind('taxi');
-          setCameraMode('chase');
-        } else if (room.mode === 'race') {
-          const nextRaceCfg: RaceConfig = {
-            ...raceConfigRef.current,
-            trackId: room.trackId,
-            subMode: 'race',
-            bikeId: activeMoto.id,
-          };
-          setRaceConfig(nextRaceCfg);
-          setMode('race');
-          setPlayerVehicleKind(activeMoto.vehicleKind);
-          setCameraMode('hood');
-        } else {
-          setMode('superhero');
-          setPlayerVehicleKind(activeMoto.isVespa ? 'vespa' : 'black_supermoto');
-          setCameraMode('hood');
-        }
-
-        setMpModalOpen(false);
-        setControlsModalOpen(false);
-        setRiderModalOpen(false);
-        setActiveTab('play');
-        setLastSummary(null);
-        setHud(INITIAL_HUD);
-        setRunId((n) => n + 1);
-        setGameState('PLAYING');
-      },
-      onLobbyReturned: (room) => {
-        setMpRoom(room);
-        setGameState('TITLE_MENU');
-        setActiveTab('play');
-        setMpModalOpen(true);
-      },
-      onRemoteTelemetry: (telemetry) => {
-        remotePlayersRef.current.set(telemetry.playerId, telemetry);
-      },
-      onPeerLeft: (leftId) => {
-        remotePlayersRef.current.delete(leftId);
-      },
-      onError: (message) => {
-        setMpBusy(false);
-        setMpError(message);
-      },
-      onNotice: (message) => {
-        showMpNotice(message);
-      },
-      onKicked: (reason) => {
-        setMpRoom(null);
-        setModerationTarget(null);
-        setBlockedPlayerIds([]);
-        remotePlayersRef.current.clear();
-        setGameState('TITLE_MENU');
-        setActiveTab('play');
-        setMpError(reason);
-        setMpModalOpen(true);
-      },
-      onBlockedChange: (ids) => {
-        setBlockedPlayerIds(ids);
-      },
-      onVoiceStateChange: (voice) => {
-        setMicEnabled(voice.micEnabled);
-        setSpeakerMuted(voice.speakerMuted);
-        setMicError(voice.micError);
-      },
-    });
-    mpClientRef.current = client;
-    return () => {
-      if (mpNoticeTimerRef.current !== null) {
-        window.clearTimeout(mpNoticeTimerRef.current);
-      }
-      client.dispose();
-      mpClientRef.current = null;
-      soundFX.setMultiplayerVoiceMode(false);
-    };
-  }, [showMpNotice]);
-
-  const openMultiplayerModal = useCallback((preferredMode: MultiplayerMode = 'taxi_classic') => {
-    setMpError(null);
-    setMpInitialMode(preferredMode);
-    setMpModalOpen(true);
-  }, []);
-
-  const handleCreateMpRoom = useCallback(
-    async (opts: {
-      playerName: string;
-      maxPlayers: MultiplayerMaxPlayers;
-      mode: MultiplayerMode;
-      districtId: AlexDistrictId;
-      trackId: RaceTrackId;
-      atmosphere: AtmosphereMode;
-    }) => {
-      const client = mpClientRef.current;
-      if (!client) return;
-      setMpError(null);
-      setMpBusy(true);
-      const activeMoto = getMotoById(progress.selectedMotoId);
-      const vehicleKind: PlayerVehicleKind =
-        opts.mode === 'taxi_classic'
-          ? 'taxi'
-          : activeMoto.isVespa
-            ? 'vespa'
-            : 'black_supermoto';
-      try {
-        await client.createRoom({
-          ...opts,
-          vehicleKind,
-          taxiLevel: progress.taxiLevel,
-          motoId: activeMoto.id,
-          bikePaintHex: activeMoto.paintHex,
-        });
-      } catch (err) {
-        setMpBusy(false);
-        setMpError(err instanceof Error ? err.message : 'تعذر إنشاء الغرفة');
-      }
-    },
-    [progress.selectedMotoId, progress.taxiLevel],
-  );
-
-  const handleJoinMpRoom = useCallback(
-    async (opts: { code: string; playerName: string }) => {
-      const client = mpClientRef.current;
-      if (!client) return;
-      setMpError(null);
-      setMpBusy(true);
-      const activeMoto = getMotoById(progress.selectedMotoId);
-      try {
-        await client.joinRoom({
-          code: opts.code,
-          playerName: opts.playerName,
-          vehicleKind: activeMoto.isVespa ? 'vespa' : 'black_supermoto',
-          taxiLevel: progress.taxiLevel,
-          motoId: activeMoto.id,
-          bikePaintHex: activeMoto.paintHex,
-        });
-      } catch (err) {
-        setMpBusy(false);
-        setMpError(err instanceof Error ? err.message : 'تعذر الانضمام للغرفة');
-      }
-    },
-    [progress.selectedMotoId, progress.taxiLevel],
-  );
-
-  const handleLeaveMpRoom = useCallback(() => {
-    mpClientRef.current?.leaveRoom();
-    remotePlayersRef.current.clear();
-    setMpRoom(null);
-    setMpError(null);
-    if (gameState === 'PLAYING' || gameState === 'PAUSED' || gameState === 'GAME_OVER') {
-      setGameState('TITLE_MENU');
-      setActiveTab('play');
-    }
-  }, [gameState]);
-
-  const handleToggleMic = useCallback(() => {
-    const client = mpClientRef.current;
-    if (!client) return;
-    client.unlockRemoteAudioPlayback();
-    void client.toggleMic();
-  }, []);
-
-  const handleToggleSpeaker = useCallback(() => {
-    const client = mpClientRef.current;
-    if (!client) return;
-    client.unlockRemoteAudioPlayback();
-    client.setSpeakerMuted(!speakerMuted);
-  }, [speakerMuted]);
-
-  const handleLocalMpTelemetry = useCallback(
-    (telemetry: {
-      z: number;
-      laneOffset: number;
-      speedKmh: number;
-      yaw: number;
-      travelDir: -1 | 1;
-      points: number;
-      earnings: number;
-      distanceM: number;
-      raceLap: number;
-    }) => {
-      mpClientRef.current?.sendTelemetry(telemetry);
-    },
-    [],
-  );
 
   // Live 1-second ticker for global 10-minute cooldown & 24h daily limit across ALL sections
   useEffect(() => {
@@ -553,15 +286,13 @@ export default function App() {
     creditedTripsRef.current = 0;
     setControlsModalOpen(false);
     setRiderModalOpen(false);
-    if (!mpRoom) {
-      soundFX.startSeaAmbience();
-    }
+    soundFX.startSeaAmbience();
     setActiveTab('play');
     setLastSummary(null);
     setHud(INITIAL_HUD);
     setRunId((n) => n + 1);
     setGameState('PLAYING');
-  }, [mpRoom]);
+  }, []);
 
   const launchConfiguredRace = useCallback(() => {
     const unlocked = progress.unlockedMotos ?? ['vespa_lv1'];
@@ -614,11 +345,6 @@ export default function App() {
   const handleBackFromPlay = useCallback(() => {
     setControlsModalOpen(false);
     setActiveTab('play');
-    if (mpRoom) {
-      setGameState('TITLE_MENU');
-      setMpModalOpen(true);
-      return;
-    }
     if (mode === 'race') {
       setGameState('RACE_SETUP');
     } else if (mode === 'superhero') {
@@ -626,15 +352,11 @@ export default function App() {
     } else {
       setGameState('TITLE_MENU');
     }
-  }, [mode, mpRoom]);
+  }, [mode]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
-      if (mpModalOpen) {
-        setMpModalOpen(false);
-        return;
-      }
       if (controlsModalOpen) {
         setControlsModalOpen(false);
         return;
@@ -654,13 +376,13 @@ export default function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [activeTab, controlsModalOpen, gameState, mpModalOpen, riderModalOpen]);
+  }, [activeTab, controlsModalOpen, gameState, riderModalOpen]);
 
   const handleToggleMute = () => {
     const next = !muted;
     setMuted(next);
     soundFX.setMuted(next);
-    if (!next && gameState === 'PLAYING' && !mpRoom) {
+    if (!next && gameState === 'PLAYING') {
       soundFX.startSeaAmbience();
     }
   };
@@ -760,14 +482,6 @@ export default function App() {
       }
       setLastSummary({ ...summary, isNewRecord });
       setGameState('GAME_OVER');
-      if (mpRoom) {
-        mpClientRef.current?.sendFinish({
-          points: summary.points,
-          earnings: summary.earnings,
-          distanceM: summary.distanceM,
-          finishTimeSec: summary.raceTimeSec,
-        });
-      }
       const remainingEarnings = Math.max(0, summary.earnings - creditedEarningsRef.current);
       const remainingTrips = Math.max(0, summary.tripsCompleted - creditedTripsRef.current);
       const today = getTodayDateKey();
@@ -801,7 +515,7 @@ export default function App() {
         void maybeShowInterstitialAfterRound(summary.tripsCompleted, adsRemoved);
       }
     },
-    [adsRemoved, mode, mpRoom, playerVehicleKind, progress.bestRaceTimes, updateProgress],
+    [adsRemoved, mode, playerVehicleKind, progress.bestRaceTimes, updateProgress],
   );
 
   const handleSelectMoto = useCallback(
@@ -1011,23 +725,6 @@ export default function App() {
                 <span aria-hidden="true">🚕</span>
                 <span>التاكسي والمناطق</span>
               </button>
-
-              <button
-                type="button"
-                onClick={() => openMultiplayerModal('taxi_classic')}
-                className={`px-3.5 sm:px-4 py-2 rounded-xl border-[1.5px] font-black text-xs sm:text-sm flex items-center gap-1.5 transition-all hover:scale-105 shadow-md ${
-                  mpRoom
-                    ? 'bg-emerald-500/20 hover:bg-emerald-500/30 border-emerald-400 text-emerald-200'
-                    : 'bg-[#172338]/95 hover:bg-[#1f314e] border-[#ffd700] text-[#ffd700]'
-                }`}
-              >
-                <Users className="w-4 h-4 shrink-0" />
-                <span>
-                  {mpRoom
-                    ? `غرفة ${mpRoom.code} (${mpRoom.players.length}/${mpRoom.maxPlayers})`
-                    : 'غرفة لعب بكود'}
-                </span>
-              </button>
             </div>
 
             <div className="flex items-center gap-2 sm:gap-3 flex-wrap justify-end">
@@ -1166,35 +863,6 @@ export default function App() {
             </button>
           </div>
 
-          {/* Multiplayer Room Banner (2-Player / 4-Player with Code & Live Mic, No Music Interference) */}
-          <div className="relative z-10 w-full max-w-4xl mx-auto mt-3">
-            <button
-              type="button"
-              onClick={() => openMultiplayerModal('taxi_classic')}
-              className="w-full rounded-2xl bg-gradient-to-l from-[#1a2c44]/95 via-[#121926]/95 to-[#16263b]/95 hover:from-[#223958] hover:to-[#1d324d] border border-[#ffd700]/55 hover:border-[#ffd700] px-4 py-3 flex flex-wrap items-center justify-between gap-2.5 shadow-xl transition-all cursor-pointer"
-            >
-              <div className="flex items-center gap-2.5 text-right">
-                <span className="w-9 h-9 rounded-xl bg-[#ffd700]/15 border border-[#ffd700]/45 flex items-center justify-center text-[#ffd700] shrink-0">
-                  <Users className="w-5 h-5" />
-                </span>
-                <div>
-                  <div className="text-xs sm:text-sm font-black text-[#ffd700]">
-                    {mpRoom
-                      ? `العودة لغرفة اللعب الثنائي — كود: ${mpRoom.code} (${mpRoom.players.length}/2)`
-                      : 'لعب ثنائي بكود (2 لاعبين فقط)'}
-                  </div>
-                  <div className="text-[10px] sm:text-xs text-slate-300 font-bold">
-                    تاكسي · موتوسيكلات · سباق — مع ميكروفون مباشر أثناء اللعب وبدون تداخل الموسيقى
-                  </div>
-                </div>
-              </div>
-              <span className="px-3.5 py-1.5 rounded-xl bg-[#ffd700] text-slate-950 font-black text-xs flex items-center gap-1.5 shrink-0">
-                <Mic className="w-3.5 h-3.5" />
-                <span>{mpRoom ? 'فتح الغرفة' : 'أنشئ أو ادخل بكود'}</span>
-              </span>
-            </button>
-          </div>
-
           {/* Bottom Copyright Footer */}
           <footer className="relative z-10 text-center text-[11px] sm:text-xs text-[#64748b] pt-2">
             إصدار الموبايل 1.0 • جميع الحقوق محفوظة
@@ -1219,7 +887,6 @@ export default function App() {
           onSelectMoto={handleSelectMoto}
           onBuyMoto={handleBuyMoto}
           onOpenControls={() => setControlsModalOpen(true)}
-          onOpenMultiplayer={() => openMultiplayerModal('race')}
           onBackToMenu={() => {
             setActiveTab('play');
             setGameState('TITLE_MENU');
@@ -1244,7 +911,6 @@ export default function App() {
           onBuyMoto={handleBuyMoto}
           onBuyUpgrade={handleBuyUpgrade}
           onLaunchCorniche={launchTunedAreesMoto}
-          onOpenMultiplayer={() => openMultiplayerModal('superhero')}
           onBackToMenu={() => {
             setActiveTab('play');
             setGameState('TITLE_MENU');
@@ -1587,17 +1253,6 @@ export default function App() {
                     <MapPin className="w-3.5 h-3.5" />
                     <span>خريطة المعالم</span>
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setRiderModalOpen(false);
-                      openMultiplayerModal('taxi_classic');
-                    }}
-                    className="px-3.5 py-2 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-400/45 text-emerald-200 text-xs font-black flex items-center gap-1.5"
-                  >
-                    <Users className="w-3.5 h-3.5" />
-                    <span>غرفة تاكسي بكود</span>
-                  </button>
                 </div>
 
                 <button
@@ -1630,55 +1285,6 @@ export default function App() {
         onClose={() => setControlsModalOpen(false)}
       />
 
-      {/* 2-Player / 4-Player Code Room & Live Voice Chat Modal */}
-      <MultiplayerRoomModal
-        open={mpModalOpen}
-        room={mpRoom}
-        localPlayerId={mpPlayerId}
-        progress={progress}
-        defaultAtmosphere={atmosphere}
-        defaultTrackId={raceConfig.trackId}
-        initialMode={mpInitialMode}
-        micEnabled={micEnabled}
-        speakerMuted={speakerMuted}
-        micError={micError}
-        roomError={mpError}
-        noticeMessage={mpNotice}
-        blockedPlayerIds={blockedPlayerIds}
-        busy={mpBusy}
-        onClose={() => setMpModalOpen(false)}
-        onCreateRoom={handleCreateMpRoom}
-        onJoinRoom={handleJoinMpRoom}
-        onLeaveRoom={handleLeaveMpRoom}
-        onUpdateRoomConfig={(cfg) => mpClientRef.current?.updateRoomConfig(cfg)}
-        onToggleReady={(ready) => mpClientRef.current?.updateProfile({ ready })}
-        onStartMatch={() => mpClientRef.current?.startMatch()}
-        onToggleMic={handleToggleMic}
-        onToggleSpeaker={handleToggleSpeaker}
-        onModeratePlayer={(player, action) => setModerationTarget({ player, action })}
-      />
-
-      {/* Block / Ban / Report Player Modal (Available in Lobby, Live Gameplay, Pause & Results) */}
-      <PlayerModerationModal
-        target={moderationTarget?.player ?? null}
-        initialAction={moderationTarget?.action ?? 'report'}
-        isHost={Boolean(mpRoom && mpPlayerId && mpRoom.hostId === mpPlayerId)}
-        isBlocked={Boolean(
-          moderationTarget && blockedPlayerIds.includes(moderationTarget.player.id),
-        )}
-        onClose={() => setModerationTarget(null)}
-        onBlock={(targetId) => mpClientRef.current?.blockPlayer(targetId)}
-        onUnblock={(targetId) => mpClientRef.current?.unblockPlayer(targetId)}
-        onBanFromRoom={(targetId) => mpClientRef.current?.banPlayerFromRoom(targetId)}
-        onReport={(params: {
-          targetId: string;
-          reason: ReportReasonId;
-          details: string;
-          alsoBlock: boolean;
-          alsoBan: boolean;
-        }) => mpClientRef.current?.reportPlayer(params)}
-      />
-
       {isPlayingOrPaused && (
         <main
           className="fixed inset-0 z-20 overflow-hidden m-0 p-0"
@@ -1696,21 +1302,9 @@ export default function App() {
               cameraMode={cameraMode}
               atmosphere={atmosphere}
               controlSettings={controls}
-              progress={
-                mpRoom
-                  ? { ...progress, selectedDistrictId: mpRoom.districtId }
-                  : progress
-              }
-              raceConfig={
-                mpRoom && mpRoom.mode === 'race'
-                  ? { ...raceConfig, trackId: mpRoom.trackId, subMode: 'race' }
-                  : raceConfig
-              }
+              progress={progress}
+              raceConfig={raceConfig}
               runId={runId}
-              multiplayerRoom={mpRoom}
-              localPlayerId={mpPlayerId}
-              remotePlayersRef={remotePlayersRef}
-              onLocalMultiplayerState={handleLocalMpTelemetry}
               onHudUpdate={setHud}
               onInstantEarn={handleInstantEarn}
               onSpendMoney={handleSpendMoney}
@@ -1838,38 +1432,6 @@ export default function App() {
                 <span className="hidden lg:inline landscape-hide-label">الإعدادات</span>
               </button>
 
-              {mpRoom && (
-                <>
-                  <button
-                    type="button"
-                    onClick={handleToggleMic}
-                    aria-label={micEnabled ? 'كتم المايك' : 'تشغيل المايك'}
-                    className={`px-2 py-0.5 rounded-lg border font-black text-[10px] flex items-center gap-1 whitespace-nowrap active:opacity-75 ${
-                      micEnabled
-                        ? 'bg-emerald-500/90 border-emerald-200 text-slate-950'
-                        : 'bg-rose-500/75 border-rose-200/70 text-white'
-                    }`}
-                  >
-                    {micEnabled ? <Mic className="w-3 h-3" /> : <MicOff className="w-3 h-3" />}
-                    <span>{micEnabled ? 'المايك شغال' : 'تشغيل المايك'}</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={handleToggleSpeaker}
-                    aria-label={speakerMuted ? 'فتح سماع الأصدقاء' : 'كتم سماع الأصدقاء'}
-                    className="border-0 p-0 text-white font-bold text-[10px] flex items-center gap-0.5 whitespace-nowrap active:opacity-60"
-                    style={{ background: 'transparent' }}
-                  >
-                    {speakerMuted ? (
-                      <HeadphoneOff className="w-3.5 h-3.5 text-amber-300" />
-                    ) : (
-                      <Headphones className="w-3.5 h-3.5 text-emerald-300" />
-                    )}
-                  </button>
-                </>
-              )}
-
               <SeaSoundButton compact />
 
               <button
@@ -1895,87 +1457,6 @@ export default function App() {
               </button>
             </div>
           </div>
-
-          {/* Live Multiplayer Room Roster & Voice Strip during 2-Player / 4-Player Gameplay (Tap any peer to Block / Report) */}
-          {mpRoom && gameState === 'PLAYING' && (
-            <div
-              className="pointer-events-auto flex items-center gap-1.5 flex-wrap"
-              style={{
-                position: 'absolute',
-                top: 'calc(max(10px, env(safe-area-inset-top)) + 26px)',
-                right: 'max(10px, env(safe-area-inset-right))',
-                zIndex: 29,
-              }}
-            >
-              <span className="px-2 py-0.5 rounded-md bg-black/55 border border-[#ffd700]/45 text-[#ffd700] font-mono text-[10px] font-black">
-                غرفة {mpRoom.code}
-              </span>
-              {mpRoom.players.map((p) => {
-                const isMe = p.id === mpPlayerId;
-                const isBlocked = blockedPlayerIds.includes(p.id);
-                if (isMe) {
-                  return (
-                    <span
-                      key={p.id}
-                      className={`px-2 py-0.5 rounded-md text-[10px] font-bold flex items-center gap-1 border ${
-                        p.speaking
-                          ? 'bg-emerald-500/85 border-emerald-200 text-slate-950'
-                          : 'bg-black/50 border-[#ffd700]/40 text-white'
-                      }`}
-                    >
-                      {p.micEnabled ? (
-                        <Mic className="w-2.5 h-2.5 shrink-0" />
-                      ) : (
-                        <MicOff className="w-2.5 h-2.5 shrink-0 opacity-60" />
-                      )}
-                      <span className="max-w-[78px] truncate">{p.name}</span>
-                    </span>
-                  );
-                }
-                return (
-                  <button
-                    key={p.id}
-                    type="button"
-                    onClick={() => setModerationTarget({ player: p, action: 'report' })}
-                    title="اضغط لحظره أو الإبلاغ عنه"
-                    className={`px-2 py-0.5 rounded-md text-[10px] font-bold flex items-center gap-1 border active:scale-95 transition-transform ${
-                      isBlocked
-                        ? 'bg-rose-900/75 border-rose-400/70 text-rose-200'
-                        : p.speaking
-                          ? 'bg-emerald-500/85 border-emerald-200 text-slate-950'
-                          : 'bg-black/55 hover:bg-black/75 border-white/20 text-white'
-                    }`}
-                  >
-                    {isBlocked ? (
-                      <Ban className="w-2.5 h-2.5 shrink-0 text-rose-300" />
-                    ) : p.micEnabled ? (
-                      <Mic className="w-2.5 h-2.5 shrink-0" />
-                    ) : (
-                      <MicOff className="w-2.5 h-2.5 shrink-0 opacity-60" />
-                    )}
-                    <span className="max-w-[78px] truncate">{p.name}</span>
-                    <Flag className="w-2.5 h-2.5 shrink-0 text-amber-300 opacity-85" />
-                  </button>
-                );
-              })}
-            </div>
-          )}
-
-          {/* Live Moderation Confirmation Toast during Gameplay */}
-          {mpNotice && gameState === 'PLAYING' && (
-            <div
-              className="pointer-events-none px-3.5 py-1.5 rounded-xl bg-[#0B111A]/92 border border-emerald-400/60 text-emerald-200 text-xs font-black shadow-xl text-center"
-              style={{
-                position: 'absolute',
-                top: 'calc(max(10px, env(safe-area-inset-top)) + 56px)',
-                left: '50%',
-                transform: 'translateX(-50%)',
-                zIndex: 35,
-              }}
-            >
-              {mpNotice}
-            </div>
-          )}
 
           {/* 3-Second Transparent Intro Hint Only (المنتزه - بحري · ملف دوران · لف وارجع) — Auto-unmounts after 3 seconds, zero background */}
           {introHintVisible && gameState === 'PLAYING' && (
@@ -2049,67 +1530,6 @@ export default function App() {
                     </button>
                   </div>
                   <div className="flex flex-col gap-2.5">
-                    {mpRoom && (
-                      <>
-                        <button
-                          type="button"
-                          onClick={handleToggleMic}
-                          className={`w-full py-2.5 rounded-xl border font-black text-sm flex items-center justify-center gap-2 ${
-                            micEnabled
-                              ? 'bg-emerald-500 border-emerald-300 text-slate-950'
-                              : 'bg-rose-500/20 border-rose-400/50 text-rose-200'
-                          }`}
-                        >
-                          {micEnabled ? <Mic className="w-4 h-4" /> : <MicOff className="w-4 h-4" />}
-                          <span>{micEnabled ? 'المايك مفتوح (اضغط للكتم)' : 'تشغيل المايك أثناء اللعب'}</span>
-                        </button>
-
-                        {mpRoom.players.some((p) => p.id !== mpPlayerId) && (
-                          <div className="p-2.5 rounded-xl bg-white/[0.04] border border-white/10 space-y-1.5 text-right">
-                            <div className="text-[11px] font-black text-slate-300">
-                              إدارة اللاعبين (حظر / إبلاغ)
-                            </div>
-                            {mpRoom.players
-                              .filter((p) => p.id !== mpPlayerId)
-                              .map((p) => {
-                                const isBlocked = blockedPlayerIds.includes(p.id);
-                                return (
-                                  <div
-                                    key={p.id}
-                                    className="flex items-center justify-between gap-2 text-xs py-1"
-                                  >
-                                    <span className="font-bold text-white truncate">
-                                      {p.name} {isBlocked ? '(محظور)' : ''}
-                                    </span>
-                                    <div className="flex items-center gap-1 shrink-0">
-                                      <button
-                                        type="button"
-                                        onClick={() =>
-                                          setModerationTarget({ player: p, action: 'block' })
-                                        }
-                                        className="px-2 py-1 rounded-lg bg-rose-500/20 hover:bg-rose-500/35 border border-rose-400/50 text-rose-200 text-[10px] font-black flex items-center gap-1"
-                                      >
-                                        <Ban className="w-3 h-3" />
-                                        <span>{isBlocked ? 'إلغاء' : 'حظر'}</span>
-                                      </button>
-                                      <button
-                                        type="button"
-                                        onClick={() =>
-                                          setModerationTarget({ player: p, action: 'report' })
-                                        }
-                                        className="px-2 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500/35 border border-amber-400/50 text-amber-200 text-[10px] font-black flex items-center gap-1"
-                                      >
-                                        <Flag className="w-3 h-3" />
-                                        <span>إبلاغ</span>
-                                      </button>
-                                    </div>
-                                  </div>
-                                );
-                              })}
-                          </div>
-                        )}
-                      </>
-                    )}
                     <SeaSoundButton fullWidth />
                     <button
                       type="button"
@@ -2118,36 +1538,24 @@ export default function App() {
                     >
                       استئناف اللعب
                     </button>
-                    {!mpRoom && (
-                      <button
-                        type="button"
-                        onClick={launchDrive}
-                        className="w-full py-2.5 rounded-xl bg-white/10 text-white font-bold text-sm"
-                      >
-                        إعادة الجولة
-                      </button>
-                    )}
-                    {mpRoom ? (
-                      <button
-                        type="button"
-                        onClick={handleLeaveMpRoom}
-                        className="w-full py-2.5 rounded-xl bg-rose-500/20 hover:bg-rose-500/30 border border-rose-400/40 text-rose-200 text-sm font-bold"
-                      >
-                        مغادرة الغرفة الثنائية
-                      </button>
-                    ) : (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setActiveTab('play');
-                          setGameState('TITLE_MENU');
-                        }}
-                        className="w-full py-2.5 rounded-xl bg-white/5 hover:bg-white/10 text-slate-200 hover:text-white text-sm font-bold flex items-center justify-center gap-1.5"
-                      >
-                        <ArrowRight className="w-4 h-4 text-amber-400" />
-                        <span>القائمة الرئيسية</span>
-                      </button>
-                    )}
+                    <button
+                      type="button"
+                      onClick={launchDrive}
+                      className="w-full py-2.5 rounded-xl bg-white/10 text-white font-bold text-sm"
+                    >
+                      إعادة الجولة
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setActiveTab('play');
+                        setGameState('TITLE_MENU');
+                      }}
+                      className="w-full py-2.5 rounded-xl bg-white/5 hover:bg-white/10 text-slate-200 hover:text-white text-sm font-bold flex items-center justify-center gap-1.5"
+                    >
+                      <ArrowRight className="w-4 h-4 text-amber-400" />
+                      <span>القائمة الرئيسية</span>
+                    </button>
                   </div>
                 </div>
               </div>
@@ -2284,150 +1692,57 @@ export default function App() {
                     </div>
                   )}
 
-                  {/* Multiplayer Room Standings (2-Player / 4-Player) */}
-                  {mpRoom && (
-                    <div className="p-3 rounded-xl bg-[#111927] border border-[#ffd700]/40 space-y-2">
-                      <div className="flex items-center justify-between text-xs font-black text-[#ffd700]">
-                        <span>ترتيب الغرفة ({mpRoom.code})</span>
-                        <span>ثنائي (2 لاعبين)</span>
-                      </div>
-                      <div className="space-y-1.5">
-                        {[...mpRoom.players]
-                          .sort((a, b) => {
-                            if (a.finishRank && b.finishRank) return a.finishRank - b.finishRank;
-                            if (a.finishRank) return -1;
-                            if (b.finishRank) return 1;
-                            return b.points - a.points || b.distanceM - a.distanceM;
-                          })
-                          .map((p, idx) => (
-                            <div
-                              key={p.id}
-                              className="px-2.5 py-1.5 rounded-lg bg-white/5 flex items-center justify-between gap-2 text-xs"
-                            >
-                              <span className="font-bold text-white truncate">
-                                #{idx + 1} {p.name} {p.id === mpPlayerId ? '(أنت)' : ''}
-                              </span>
-                              <div className="flex items-center gap-1.5 shrink-0">
-                                <span className="font-mono text-amber-300 font-bold">
-                                  {p.points} نقطة · {(p.distanceM / 1000).toFixed(2)} كم
-                                </span>
-                                {p.id !== mpPlayerId && (
-                                  <>
-                                    <button
-                                      type="button"
-                                      onClick={() =>
-                                        setModerationTarget({ player: p, action: 'block' })
-                                      }
-                                      aria-label={`حظر ${p.name}`}
-                                      title="حظر اللاعب"
-                                      className="p-1 rounded-md bg-rose-500/20 hover:bg-rose-500/35 border border-rose-400/45 text-rose-200"
-                                    >
-                                      <Ban className="w-3 h-3" />
-                                    </button>
-                                    <button
-                                      type="button"
-                                      onClick={() =>
-                                        setModerationTarget({ player: p, action: 'report' })
-                                      }
-                                      aria-label={`إبلاغ عن ${p.name}`}
-                                      title="إبلاغ عن اللاعب"
-                                      className="p-1 rounded-md bg-amber-500/20 hover:bg-amber-500/35 border border-amber-400/45 text-amber-200"
-                                    >
-                                      <Flag className="w-3 h-3" />
-                                    </button>
-                                  </>
-                                )}
-                              </div>
-                            </div>
-                          ))}
-                      </div>
-                      {mpNotice && (
-                        <div className="px-2.5 py-1.5 rounded-lg bg-emerald-500/15 border border-emerald-400/40 text-emerald-200 text-[11px] font-bold text-center">
-                          {mpNotice}
-                        </div>
-                      )}
-                    </div>
-                  )}
-
-                  {mpRoom ? (
-                    <div className="grid grid-cols-2 gap-2.5">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          if (mpRoom.hostId === mpPlayerId) {
-                            mpClientRef.current?.returnToLobby();
-                          } else {
-                            setGameState('TITLE_MENU');
-                            setActiveTab('play');
-                            setMpModalOpen(true);
-                          }
-                        }}
-                        className="py-3 px-3 rounded-xl bg-yellow-400 hover:bg-yellow-300 text-slate-950 font-extrabold text-xs sm:text-sm flex items-center justify-center gap-1.5"
-                      >
-                        <Users className="w-4 h-4" />
-                        <span>العودة للغرفة</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={handleLeaveMpRoom}
-                        className="py-3 px-3 rounded-xl bg-rose-500/20 hover:bg-rose-500/30 border border-rose-400/40 text-rose-200 font-extrabold text-xs sm:text-sm"
-                      >
-                        مغادرة الغرفة
-                      </button>
-                    </div>
-                  ) : (
-                    <div
-                      className={`grid gap-2.5 ${
-                        lastSummary.raceTrackId || mode === 'superhero' ? 'grid-cols-3' : 'grid-cols-2'
-                      }`}
+                  <div
+                    className={`grid gap-2.5 ${
+                      lastSummary.raceTrackId || mode === 'superhero' ? 'grid-cols-3' : 'grid-cols-2'
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      onClick={lastSummary.raceTrackId ? launchConfiguredRace : launchDrive}
+                      className="py-3 px-3 rounded-xl bg-yellow-400 hover:bg-yellow-300 text-slate-950 font-extrabold text-xs sm:text-sm flex items-center justify-center gap-1.5"
                     >
-                      <button
-                        type="button"
-                        onClick={lastSummary.raceTrackId ? launchConfiguredRace : launchDrive}
-                        className="py-3 px-3 rounded-xl bg-yellow-400 hover:bg-yellow-300 text-slate-950 font-extrabold text-xs sm:text-sm flex items-center justify-center gap-1.5"
-                      >
-                        <RotateCcw className="w-4 h-4" />
-                        <span>العب تاني</span>
-                      </button>
-                      {lastSummary.raceTrackId && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setActiveTab('play');
-                            setGameState('RACE_SETUP');
-                          }}
-                          className="py-3 px-3 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/50 text-amber-300 font-extrabold text-xs sm:text-sm flex items-center justify-center gap-1"
-                        >
-                          <ArrowRight className="w-4 h-4" />
-                          <span>إعداد تحدي الأبطال</span>
-                        </button>
-                      )}
-                      {!lastSummary.raceTrackId && mode === 'superhero' && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setActiveTab('play');
-                            setGameState('MOTO_GARAGE');
-                          }}
-                          className="py-3 px-3 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/50 text-amber-300 font-extrabold text-xs sm:text-sm flex items-center justify-center gap-1"
-                        >
-                          <ArrowRight className="w-4 h-4" />
-                          <span>الجراج</span>
-                        </button>
-                      )}
+                      <RotateCcw className="w-4 h-4" />
+                      <span>العب تاني</span>
+                    </button>
+                    {lastSummary.raceTrackId && (
                       <button
                         type="button"
                         onClick={() => {
                           setActiveTab('play');
-                          setGameState('TITLE_MENU');
+                          setGameState('RACE_SETUP');
                         }}
-                        className="py-3 px-3 rounded-xl bg-white/10 hover:bg-white/15 text-white font-extrabold text-xs sm:text-sm flex items-center justify-center gap-1"
+                        className="py-3 px-3 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/50 text-amber-300 font-extrabold text-xs sm:text-sm flex items-center justify-center gap-1"
                       >
-                        <ArrowRight className="w-4 h-4 text-amber-400" />
-                        <span>الرئيسية</span>
+                        <ArrowRight className="w-4 h-4" />
+                        <span>إعداد تحدي الأبطال</span>
                       </button>
-                    </div>
-                  )}
+                    )}
+                    {!lastSummary.raceTrackId && mode === 'superhero' && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setActiveTab('play');
+                          setGameState('MOTO_GARAGE');
+                        }}
+                        className="py-3 px-3 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/50 text-amber-300 font-extrabold text-xs sm:text-sm flex items-center justify-center gap-1"
+                      >
+                        <ArrowRight className="w-4 h-4" />
+                        <span>الجراج</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setActiveTab('play');
+                        setGameState('TITLE_MENU');
+                      }}
+                      className="py-3 px-3 rounded-xl bg-white/10 hover:bg-white/15 text-white font-extrabold text-xs sm:text-sm flex items-center justify-center gap-1"
+                    >
+                      <ArrowRight className="w-4 h-4 text-amber-400" />
+                      <span>الرئيسية</span>
+                    </button>
+                  </div>
                 </div>
               </div>
             )}
