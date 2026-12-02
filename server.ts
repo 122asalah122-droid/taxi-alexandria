@@ -1,3 +1,4 @@
+import 'dotenv/config';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -251,6 +252,52 @@ function serializeRoom(room: ServerRoom) {
   };
 }
 
+interface IceServerEntry {
+  urls: string | string[];
+  username?: string;
+  credential?: string;
+}
+
+function getIceServers(): IceServerEntry[] {
+  const servers: IceServerEntry[] = [
+    { urls: 'stun:stun.relay.metered.ca:80' },
+    { urls: 'stun:stun.l.google.com:19302' },
+    { urls: 'stun:stun1.l.google.com:19302' },
+  ];
+
+  const username = (process.env.METERED_TURN_USERNAME ?? '').trim();
+  const credential = (process.env.METERED_TURN_PASSWORD ?? '').trim();
+  const rawHost = (process.env.METERED_TURN_HOST ?? 'standard.relay.metered.ca').trim();
+  const turnHost = /^[a-zA-Z0-9.-]{3,128}$/.test(rawHost) ? rawHost : 'standard.relay.metered.ca';
+
+  if (username && credential) {
+    servers.push(
+      {
+        urls: `turn:${turnHost}:80`,
+        username,
+        credential,
+      },
+      {
+        urls: `turn:${turnHost}:80?transport=tcp`,
+        username,
+        credential,
+      },
+      {
+        urls: `turn:${turnHost}:443`,
+        username,
+        credential,
+      },
+      {
+        urls: `turns:${turnHost}:443?transport=tcp`,
+        username,
+        credential,
+      },
+    );
+  }
+
+  return servers;
+}
+
 function sendJson(conn: ClientConnection, payload: Record<string, unknown>): void {
   conn.sendJson(payload);
 }
@@ -434,6 +481,7 @@ function handleMessage(conn: ClientConnection, rawData: string): void {
       type: 'room:joined',
       playerId: meta.playerId,
       room: serializeRoom(room),
+      iceServers: getIceServers(),
     });
     return;
   }
@@ -457,6 +505,7 @@ function handleMessage(conn: ClientConnection, rawData: string): void {
         type: 'room:joined',
         playerId: meta.playerId,
         room: serializeRoom(room),
+        iceServers: getIceServers(),
       });
       return;
     }
@@ -517,6 +566,7 @@ function handleMessage(conn: ClientConnection, rawData: string): void {
       type: 'room:joined',
       playerId: meta.playerId,
       room: serializeRoom(room),
+      iceServers: getIceServers(),
     });
     broadcastRoom(
       room,

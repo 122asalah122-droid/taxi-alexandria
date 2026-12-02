@@ -60,12 +60,36 @@ interface PeerVoiceConnection {
   remoteDescSet: boolean;
 }
 
-const RTC_CONFIG: RTCConfiguration = {
-  iceServers: [
-    { urls: 'stun:stun.l.google.com:19302' },
-    { urls: 'stun:stun1.l.google.com:19302' },
-  ],
-};
+const DEFAULT_ICE_SERVERS: RTCIceServer[] = [
+  { urls: 'stun:stun.relay.metered.ca:80' },
+  { urls: 'stun:stun.l.google.com:19302' },
+  { urls: 'stun:stun1.l.google.com:19302' },
+];
+
+function sanitizeIceServers(raw: unknown): RTCIceServer[] {
+  if (!Array.isArray(raw)) return DEFAULT_ICE_SERVERS;
+  const result: RTCIceServer[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const entry = item as Record<string, unknown>;
+    const rawUrls = Array.isArray(entry.urls)
+      ? entry.urls.filter((u): u is string => typeof u === 'string')
+      : typeof entry.urls === 'string'
+        ? [entry.urls]
+        : [];
+    const safeUrls = rawUrls.filter((u) => /^(stuns?|turns?):/i.test(u));
+    if (safeUrls.length === 0) continue;
+    const ice: RTCIceServer = { urls: safeUrls.length === 1 ? safeUrls[0] : safeUrls };
+    if (typeof entry.username === 'string' && entry.username.length > 0) {
+      ice.username = entry.username;
+    }
+    if (typeof entry.credential === 'string' && entry.credential.length > 0) {
+      ice.credential = entry.credential;
+    }
+    result.push(ice);
+  }
+  return result.length > 0 ? result : DEFAULT_ICE_SERVERS;
+}
 
 function getWebSocketUrl(): string {
   const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
@@ -93,6 +117,10 @@ export class MultiplayerClient {
   private callbacks: MultiplayerClientCallbacks;
 
   // WebRTC Voice Mesh & Moderation state
+  private rtcConfig: RTCConfiguration = {
+    iceServers: DEFAULT_ICE_SERVERS,
+    iceCandidatePoolSize: 4,
+  };
   private peers = new Map<string, PeerVoiceConnection>();
   private blockedPeerIds = new Set<string>();
   private clientUid = getOrCreateClientUid();
@@ -516,6 +544,12 @@ export class MultiplayerClient {
     if (type === 'room:joined' || type === 'room:state') {
       if (typeof msg.playerId === 'string') {
         this.playerId = msg.playerId;
+      }
+      if (type === 'room:joined' && Array.isArray(msg.iceServers)) {
+        this.rtcConfig = {
+          iceServers: sanitizeIceServers(msg.iceServers),
+          iceCandidatePoolSize: 4,
+        };
       }
       const room = msg.room as MultiplayerRoomState | undefined;
       if (room) {
@@ -998,7 +1032,7 @@ export class MultiplayerClient {
     const existing = this.peers.get(remoteId);
     if (existing) return existing;
 
-    const pc = new RTCPeerConnection(RTC_CONFIG);
+    const pc = new RTCPeerConnection(this.rtcConfig);
 
     // Pre-allocate sendrecv audio transceiver so mic can be toggled anytime without renegotiation!
     const transceiver = pc.addTransceiver('audio', { direction: 'sendrecv' });
