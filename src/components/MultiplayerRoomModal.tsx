@@ -391,22 +391,31 @@ export const MultiplayerRoomModal: React.FC<MultiplayerRoomModalProps> = ({
               <div className="space-y-4">
                 <div className="space-y-1.5">
                   <label className="block text-xs font-bold text-slate-200">
-                    أدخل كود الغرفة من صديقك
+                    أدخل كود الغرفة من صديقك (4 أرقام فقط)
                   </label>
                   <input
                     type="text"
-                    maxLength={8}
+                    inputMode="numeric"
+                    pattern="[0-9]*"
+                    maxLength={4}
                     value={joinCode}
-                    onChange={(e) => setJoinCode(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, ''))}
-                    placeholder="مثال: K7P4MX"
+                    onChange={(e) => {
+                      const normalized = e.target.value
+                        .replace(/[٠-٩]/g, (ch) => String(ch.charCodeAt(0) - 0x0660))
+                        .replace(/[۰-۹]/g, (ch) => String(ch.charCodeAt(0) - 0x06f0))
+                        .replace(/[^0-9]/g, '')
+                        .slice(0, 4);
+                      setJoinCode(normalized);
+                    }}
+                    placeholder="مثال: 4827"
                     dir="ltr"
-                    className="w-full px-4 py-3.5 rounded-xl bg-[#121926] border-2 border-[#d4af37]/60 focus:border-[#ffd700] text-[#ffd700] text-center text-2xl font-mono font-black tracking-[0.25em] uppercase outline-none"
+                    className="w-full px-4 py-3.5 rounded-xl bg-[#121926] border-2 border-[#d4af37]/60 focus:border-[#ffd700] text-[#ffd700] text-center text-2xl font-mono font-black tracking-[0.35em] outline-none"
                   />
                 </div>
 
                 <button
                   type="button"
-                  disabled={busy || joinCode.trim().length < 4}
+                  disabled={busy || joinCode.trim().length !== 4}
                   onClick={() =>
                     onJoinRoom({
                       code: joinCode.trim(),

@@ -12,7 +12,6 @@ const __dirname = path.dirname(__filename);
 const PORT = Number(process.env.PORT) || 3000;
 const IS_PROD = process.env.NODE_ENV === 'production';
 
-const ROOM_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const MAX_ROOMS = 200;
 const MAX_WS_PAYLOAD_BYTES = 64 * 1024;
 const MAX_MESSAGES_PER_SEC = 75;
@@ -176,10 +175,16 @@ function sanitizePlayerName(raw: unknown): string {
   return cleaned.length > 0 ? cleaned : 'سائق إسكندراني';
 }
 
+function normalizeDigits(raw: string): string {
+  return raw
+    .replace(/[٠-٩]/g, (ch) => String(ch.charCodeAt(0) - 0x0660))
+    .replace(/[۰-۹]/g, (ch) => String(ch.charCodeAt(0) - 0x06f0));
+}
+
 function sanitizeRoomCode(raw: unknown): string | null {
   if (typeof raw !== 'string') return null;
-  const normalized = raw.toUpperCase().replace(/[^A-Z0-9]/g, '').trim();
-  if (normalized.length < 4 || normalized.length > 8) return null;
+  const normalized = normalizeDigits(raw).replace(/[^0-9]/g, '').trim();
+  if (normalized.length !== 4) return null;
   return normalized;
 }
 
@@ -189,15 +194,15 @@ function clampFinite(raw: unknown, min: number, max: number, fallback: number): 
 }
 
 function generateRoomCode(): string {
-  for (let attempt = 0; attempt < 32; attempt++) {
-    const bytes = crypto.randomBytes(6);
-    let code = '';
-    for (let i = 0; i < 6; i++) {
-      code += ROOM_CODE_ALPHABET[bytes[i] % ROOM_CODE_ALPHABET.length];
-    }
+  for (let attempt = 0; attempt < 64; attempt++) {
+    const code = String(crypto.randomInt(1000, 10000));
     if (!rooms.has(code)) return code;
   }
-  return crypto.randomBytes(3).toString('hex').toUpperCase();
+  for (let n = 1000; n <= 9999; n++) {
+    const code = String(n);
+    if (!rooms.has(code)) return code;
+  }
+  return String(crypto.randomInt(0, 10000)).padStart(4, '0');
 }
 
 function defaultVehicleForMode(mode: string, requested?: unknown): string {
@@ -436,7 +441,7 @@ function handleMessage(conn: ClientConnection, rawData: string): void {
   if (type === 'room:join') {
     const code = sanitizeRoomCode(msg.code);
     if (!code) {
-      sendJson(conn, { type: 'room:error', message: 'كود الغرفة غير صحيح. أدخل 4 إلى 8 أحرف أو أرقام.' });
+      sendJson(conn, { type: 'room:error', message: 'كود الغرفة غير صحيح. أدخل 4 أرقام فقط.' });
       return;
     }
 
