@@ -15,6 +15,8 @@ class SoundEngine {
     }
   })();
   private seaListeners = new Set<(enabled: boolean) => void>();
+  private multiplayerVoiceMode = false;
+  private voiceModeListeners = new Set<(active: boolean) => void>();
 
   // Ambient Mediterranean sea waves (right +X) & Alexandria street ambience (left -X)
   private seaActive = false;
@@ -154,6 +156,30 @@ class SoundEngine {
     };
   }
 
+  public isMultiplayerVoiceMode(): boolean {
+    return this.multiplayerVoiceMode;
+  }
+
+  public subscribeMultiplayerVoiceMode(listener: (active: boolean) => void): () => void {
+    this.voiceModeListeners.add(listener);
+    return () => {
+      this.voiceModeListeners.delete(listener);
+    };
+  }
+
+  /**
+   * Automatically silences background ambient/sea music loops and lowers continuous engine noise
+   * during 2-player and 4-player multiplayer rooms so voice chat stays crystal clear.
+   */
+  public setMultiplayerVoiceMode(active: boolean): void {
+    if (this.multiplayerVoiceMode === active) return;
+    this.multiplayerVoiceMode = active;
+    if (active) {
+      this.stopSeaAmbience();
+    }
+    this.voiceModeListeners.forEach((fn) => fn(active));
+  }
+
   public setSeaSoundEnabled(enabled: boolean): void {
     this.seaSoundEnabled = enabled;
     try {
@@ -163,7 +189,7 @@ class SoundEngine {
     } catch {
       // Ignore storage quota / privacy mode errors
     }
-    if (!enabled) {
+    if (!enabled || this.multiplayerVoiceMode) {
       this.stopSeaAmbience();
     } else if (!this.muted) {
       this.startSeaAmbience();
@@ -172,13 +198,26 @@ class SoundEngine {
   }
 
   public toggleSeaSound(): boolean {
+    if (this.multiplayerVoiceMode) {
+      this.stopSeaAmbience();
+      return false;
+    }
     const next = !this.seaSoundEnabled;
     this.setSeaSoundEnabled(next);
     return next;
   }
 
   private triggerWaveCrashBurst(withSeagull = false): void {
-    if (!this.seaActive || !this.seaSoundEnabled || this.muted || !this.ctx || this.ctx.state !== 'running') return;
+    if (
+      !this.seaActive ||
+      !this.seaSoundEnabled ||
+      this.multiplayerVoiceMode ||
+      this.muted ||
+      !this.ctx ||
+      this.ctx.state !== 'running'
+    ) {
+      return;
+    }
     try {
       const ctx = this.ctx;
       const now = ctx.currentTime;
@@ -248,7 +287,7 @@ class SoundEngine {
   }
 
   public startSeaAmbience(): void {
-    if (!this.seaSoundEnabled) return;
+    if (!this.seaSoundEnabled || this.multiplayerVoiceMode) return;
     const ctx = this.ensureContext();
     if (!ctx || this.seaActive) return;
 
@@ -608,16 +647,19 @@ class SoundEngine {
       : 145 + clampedRpm * 400 + (throttle ? 110 : 0);
     this.engineFilter.frequency.setTargetAtTime(filterCut, t, 0.04);
 
+    const voiceDuck = this.multiplayerVoiceMode ? 0.2 : 1;
+
     const targetEngGain =
-      (isMoto ? (isVespaTone ? 0.032 : 0.038) : 0.025) +
-      clampedRpm * (throttle ? 0.034 : 0.015) -
-      (braking && speedKmh < 8 ? 0.012 : 0);
-    this.engineGain.gain.setTargetAtTime(Math.max(0.012, targetEngGain), t, 0.05);
+      ((isMoto ? (isVespaTone ? 0.032 : 0.038) : 0.025) +
+        clampedRpm * (throttle ? 0.034 : 0.015) -
+        (braking && speedKmh < 8 ? 0.012 : 0)) *
+      voiceDuck;
+    this.engineGain.gain.setTargetAtTime(Math.max(0.004, targetEngGain), t, 0.05);
 
     // Aerodynamic wind rush scaling cleanly at highway speed (> 35 km/h)
     const speedFactor = Math.max(0, Math.min(1, (speedKmh - 35) / 135));
     const windCut = 380 + speedFactor * 1550;
-    const windVol = speedFactor * speedFactor * (isMoto ? 0.15 : 0.08);
+    const windVol = speedFactor * speedFactor * (isMoto ? 0.15 : 0.08) * voiceDuck;
     this.windFilter.frequency.setTargetAtTime(windCut, t, 0.08);
     this.windGain.gain.setTargetAtTime(Math.max(0.001, windVol), t, 0.08);
   }

@@ -14,6 +14,7 @@ import {
   Sun,
   Sunset,
   Trophy,
+  Users,
   X,
   Zap,
 } from 'lucide-react';
@@ -51,6 +52,7 @@ interface RaceSetupScreenProps {
   onSelectMoto: (motoId: RaceBikeId) => void;
   onBuyMoto: (motoId: RaceBikeId, price: number) => void;
   onOpenControls: () => void;
+  onOpenMultiplayer?: () => void;
   onBackToMenu: () => void;
   onStartRace: () => void;
 }
@@ -520,6 +522,7 @@ export const RaceSetupScreen: React.FC<RaceSetupScreenProps> = ({
   onSelectMoto,
   onBuyMoto,
   onOpenControls,
+  onOpenMultiplayer,
   onBackToMenu,
   onStartRace,
 }) => {
@@ -592,6 +595,16 @@ export const RaceSetupScreen: React.FC<RaceSetupScreenProps> = ({
         </div>
 
         <div className="order-2 sm:order-3 flex items-center gap-2 flex-wrap justify-end">
+          {onOpenMultiplayer && (
+            <button
+              type="button"
+              onClick={onOpenMultiplayer}
+              className="min-h-[42px] px-3 py-1.5 rounded-xl bg-[#172338]/95 hover:bg-[#1f314e] border border-[#ffd700] text-[#ffd700] text-xs font-black flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors"
+            >
+              <Users className="w-3.5 h-3.5" />
+              <span>غرفة سباق بكود</span>
+            </button>
+          )}
           {/* Day / Sunset / Night 3-Way Switcher */}
           <div className="flex rounded-xl bg-slate-950/95 border border-white/15 p-1 gap-0.5 shrink-0">
             <button

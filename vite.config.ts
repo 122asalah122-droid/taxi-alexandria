@@ -114,7 +114,7 @@ export default defineConfig(() => {
           clientsClaim: true,
           skipWaiting: true,
           navigateFallback: 'index.html',
-          navigateFallbackDenylist: [/^\/@/, /^\/__/, /^\/api\//, /^\/\.well-known\//],
+          navigateFallbackDenylist: [/^\/@/, /^\/__/, /^\/api\//, /^\/ws/, /^\/\.well-known\//],
           runtimeCaching: [
             {
               urlPattern: ({url, request}) =>
