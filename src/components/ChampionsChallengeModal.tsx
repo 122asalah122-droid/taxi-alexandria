@@ -20,7 +20,6 @@ import { formatEgp } from '../game/data';
 import {
   canOpenNativeAndroidSettings,
   openNativeAndroidAppSettings,
-  requestAndroidMicrophoneStream,
   VoiceUiState,
 } from '../game/multiplayerClient';
 import { ChampionsMode, ChampionsRoomState, PlayerProfile } from '../game/types';
@@ -39,7 +38,7 @@ interface ChampionsChallengeModalProps {
   onUpdateDuration: (durationSec: number) => void;
   onStartMatch: () => void;
   onLeaveRoom: () => void;
-  onToggleMic: (streamPromise?: Promise<MediaStream>, syncError?: unknown) => void;
+  onToggleMic: () => void;
   onToggleSpeaker: () => void;
   onOpenProfile: () => void;
   onOpenModeration: (target: { playerId: string; nickname: string; badge: string } | null) => void;
@@ -119,12 +118,6 @@ export const ChampionsChallengeModal: React.FC<ChampionsChallengeModalProps> = (
 
   const handleDirectMicClick = () => {
     if (voiceState.micBusy) return;
-    if (!voiceState.micEnabled) {
-      // Trigger Android microphone permission & getUserMedia({ audio: true }) IMMEDIATELY as the first command on tap
-      const { streamPromise, syncError } = requestAndroidMicrophoneStream();
-      onToggleMic(streamPromise, syncError);
-      return;
-    }
     onToggleMic();
   };
 

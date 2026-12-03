@@ -94,6 +94,15 @@ interface NativeAndroidMicBridge {
   openAppSettings?: () => void;
 }
 
+interface MedianPermissionsBridge {
+  permissions?: {
+    request?: (perms: string[]) => void;
+  };
+  android?: {
+    appSettings?: () => void;
+  };
+}
+
 interface LegacyNavigator extends Navigator {
   getUserMedia?: (
     constraints: MediaStreamConstraints,
@@ -107,10 +116,26 @@ interface LegacyNavigator extends Navigator {
   ) => void;
 }
 
+export async function checkMicrophonePermissionState(): Promise<'granted' | 'denied' | 'prompt' | 'unknown'> {
+  try {
+    if (typeof navigator !== 'undefined' && navigator.permissions?.query) {
+      const status = await navigator.permissions.query({
+        name: 'microphone' as PermissionName,
+      });
+      if (status.state === 'granted' || status.state === 'denied' || status.state === 'prompt') {
+        return status.state;
+      }
+    }
+  } catch {
+    // Permissions API not supported on some Android WebViews
+  }
+  return 'unknown';
+}
+
 /**
  * Triggers Android microphone permission & audio capture synchronously inside an onClick touch gesture.
- * Supports standard Android WebView/TWA `navigator.mediaDevices.getUserMedia({ audio: true })`,
- * legacy Android WebView `webkitGetUserMedia`, and optional native Android APK JS bridges.
+ * Supports standard Android `navigator.mediaDevices.getUserMedia({ audio: true })`,
+ * legacy Android `webkitGetUserMedia`, Median/GoNative, Cordova, and custom Android APK JS bridges.
  */
 export function requestAndroidMicrophoneStream(): {
   streamPromise?: Promise<MediaStream>;
@@ -122,11 +147,15 @@ export function requestAndroidMicrophoneStream(): {
       AndroidBridge?: NativeAndroidMicBridge;
       AndroidInterface?: NativeAndroidMicBridge;
       NativeAndroid?: NativeAndroidMicBridge;
+      median?: MedianPermissionsBridge;
+      gonative?: MedianPermissionsBridge;
     };
     const bridge = win.Android ?? win.AndroidBridge ?? win.AndroidInterface ?? win.NativeAndroid;
     bridge?.requestMicrophonePermission?.();
     bridge?.requestAudioPermission?.();
     bridge?.requestMicPermission?.();
+    win.median?.permissions?.request?.(['microphone']);
+    win.gonative?.permissions?.request?.(['microphone']);
   } catch {
     // Ignore optional native bridge errors
   }
@@ -170,9 +199,15 @@ export function canOpenNativeAndroidSettings(): boolean {
       AndroidBridge?: NativeAndroidMicBridge;
       AndroidInterface?: NativeAndroidMicBridge;
       NativeAndroid?: NativeAndroidMicBridge;
+      median?: MedianPermissionsBridge;
+      gonative?: MedianPermissionsBridge;
     };
     const bridge = win.Android ?? win.AndroidBridge ?? win.AndroidInterface ?? win.NativeAndroid;
-    return typeof bridge?.openAppSettings === 'function';
+    return (
+      typeof bridge?.openAppSettings === 'function' ||
+      typeof win.median?.android?.appSettings === 'function' ||
+      typeof win.gonative?.android?.appSettings === 'function'
+    );
   } catch {
     return false;
   }
@@ -185,9 +220,16 @@ export function openNativeAndroidAppSettings(): void {
       AndroidBridge?: NativeAndroidMicBridge;
       AndroidInterface?: NativeAndroidMicBridge;
       NativeAndroid?: NativeAndroidMicBridge;
+      median?: MedianPermissionsBridge;
+      gonative?: MedianPermissionsBridge;
     };
     const bridge = win.Android ?? win.AndroidBridge ?? win.AndroidInterface ?? win.NativeAndroid;
-    bridge?.openAppSettings?.();
+    if (typeof bridge?.openAppSettings === 'function') {
+      bridge.openAppSettings();
+      return;
+    }
+    win.median?.android?.appSettings?.();
+    win.gonative?.android?.appSettings?.();
   } catch {
     // Ignore
   }

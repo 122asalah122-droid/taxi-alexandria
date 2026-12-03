@@ -31,6 +31,7 @@ import { ControlSettingsModal } from './components/ControlSettingsModal';
 import { GameScene3D } from './components/GameScene3D';
 import { GarageView } from './components/GarageView';
 import { LandmarksView } from './components/LandmarksView';
+import { MicPermissionModal } from './components/MicPermissionModal';
 import { MotoGarageScreen } from './components/MotoGarageScreen';
 import { PlayerModerationModal } from './components/PlayerModerationModal';
 import { PlayerProfileModal } from './components/PlayerProfileModal';
@@ -38,6 +39,7 @@ import { RaceSetupScreen } from './components/RaceSetupScreen';
 import { SeaSoundButton } from './components/SeaSoundButton';
 import {
   ChampionsMultiplayerClient,
+  checkMicrophonePermissionState,
   getLocalPlayerId,
   loadBlockedPlayers,
   requestAndroidMicrophoneStream,
@@ -234,6 +236,8 @@ export default function App() {
     turnActive: false,
     error: null,
   });
+  const [micPermissionModalOpen, setMicPermissionModalOpen] = useState(false);
+  const [micPermissionGranted, setMicPermissionGranted] = useState(false);
   const [challengeResult, setChallengeResult] = useState<{
     room: ChampionsRoomState;
     wagerEgp: number;
@@ -956,26 +960,61 @@ export default function App() {
     [currentProfile, ensureMpClient, playerVehicleKind],
   );
 
-  const handleToggleChampionsMic = useCallback(
-    (preRequestedStreamPromise?: Promise<MediaStream>, syncError?: unknown) => {
-      let streamPromise = preRequestedStreamPromise;
-      let errObj = syncError;
-      const client = mpClientRef.current;
-
-      // Invoke Android microphone request / getUserMedia({ audio: true }) synchronously as line 1 of onClick!
-      if (!streamPromise && !errObj && client && !client.getVoiceState().micEnabled) {
-        const req = requestAndroidMicrophoneStream();
-        streamPromise = req.streamPromise;
-        errObj = req.syncError;
+  useEffect(() => {
+    void checkMicrophonePermissionState().then((st) => {
+      if (st === 'granted') {
+        setMicPermissionGranted(true);
       }
+    });
+  }, []);
 
-      // Immediately resume AudioContext(s) inside the same user touch gesture
+  const handleGrantMicFromModal = useCallback(
+    (streamPromise?: Promise<MediaStream>, syncError?: unknown) => {
+      const client = mpClientRef.current;
       soundFX.unlockAudioContext();
       client?.resumeVoiceAudioContext();
-      void client?.toggleMicrophone(streamPromise, errObj);
+      if (!client) return;
+      void client.toggleMicrophone(streamPromise, syncError).then((enabled) => {
+        if (enabled) {
+          setMicPermissionGranted(true);
+          setMicPermissionModalOpen(false);
+        }
+      });
     },
     [],
   );
+
+  const handleToggleChampionsMic = useCallback(() => {
+    const client = mpClientRef.current;
+    if (!client) return;
+
+    // If microphone is currently ON, immediately mute/turn OFF with 1 tap
+    if (client.getVoiceState().micEnabled) {
+      soundFX.unlockAudioContext();
+      client.resumeVoiceAudioContext();
+      void client.toggleMicrophone();
+      return;
+    }
+
+    // If permission wasn't granted yet, open the In-App Android Microphone Permission Dialog first!
+    if (!micPermissionGranted) {
+      soundFX.unlockAudioContext();
+      client.resumeVoiceAudioContext();
+      setMicPermissionModalOpen(true);
+      return;
+    }
+
+    // Permission already granted -> activate immediately synchronously on tap
+    const { streamPromise, syncError } = requestAndroidMicrophoneStream();
+    soundFX.unlockAudioContext();
+    client.resumeVoiceAudioContext();
+    void client.toggleMicrophone(streamPromise, syncError).then((enabled) => {
+      if (!enabled) {
+        setMicPermissionGranted(false);
+        setMicPermissionModalOpen(true);
+      }
+    });
+  }, [micPermissionGranted]);
 
   const handleLocalTelemetry = useCallback(
     (data: {
@@ -2900,6 +2939,13 @@ export default function App() {
         onUnblockPlayer={handleUnblockPlayer}
         onSubmitReport={handleSubmitModerationReport}
         onClose={() => setModerationModalOpen(false)}
+      />
+
+      <MicPermissionModal
+        open={micPermissionModalOpen}
+        voiceState={mpVoiceState}
+        onGrantAndEnable={handleGrantMicFromModal}
+        onClose={() => setMicPermissionModalOpen(false)}
       />
     </div>
   );
