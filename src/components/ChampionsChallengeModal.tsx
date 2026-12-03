@@ -34,7 +34,7 @@ interface ChampionsChallengeModalProps {
   onUpdateDuration: (durationSec: number) => void;
   onStartMatch: () => void;
   onLeaveRoom: () => void;
-  onToggleMic: () => void;
+  onToggleMic: (streamPromise?: Promise<MediaStream>, syncError?: unknown) => void;
   onToggleSpeaker: () => void;
   onOpenProfile: () => void;
   onOpenModeration: (target: { playerId: string; nickname: string; badge: string } | null) => void;
@@ -110,6 +110,34 @@ export const ChampionsChallengeModal: React.FC<ChampionsChallengeModalProps> = (
     } catch {
       // Ignore clipboard permission errors
     }
+  };
+
+  const handleDirectMicClick = () => {
+    if (voiceState.micBusy) return;
+    if (!voiceState.micEnabled) {
+      // Call getUserMedia({ audio: true }) DIRECTLY as the very first command inside onClick (zero await/delay before it)
+      let streamPromise: Promise<MediaStream> | undefined;
+      let syncError: unknown;
+      try {
+        if (
+          typeof navigator !== 'undefined' &&
+          navigator.mediaDevices &&
+          typeof navigator.mediaDevices.getUserMedia === 'function'
+        ) {
+          streamPromise = navigator.mediaDevices.getUserMedia({ audio: true });
+        } else {
+          syncError = {
+            name: 'MediaDevicesUnavailable',
+            message: 'navigator.mediaDevices.getUserMedia is not available',
+          };
+        }
+      } catch (err) {
+        syncError = err;
+      }
+      onToggleMic(streamPromise, syncError);
+      return;
+    }
+    onToggleMic();
   };
 
   return (
@@ -436,7 +464,7 @@ export const ChampionsChallengeModal: React.FC<ChampionsChallengeModalProps> = (
                   <button
                     type="button"
                     disabled={voiceState.micBusy}
-                    onClick={onToggleMic}
+                    onClick={handleDirectMicClick}
                     className={`py-2.5 px-3 rounded-xl font-black text-xs flex items-center justify-center gap-1.5 border transition-colors ${
                       voiceState.micEnabled
                         ? 'bg-emerald-500 border-emerald-300 text-slate-950'
@@ -471,7 +499,12 @@ export const ChampionsChallengeModal: React.FC<ChampionsChallengeModalProps> = (
                   </button>
                 </div>
                 {voiceState.error && (
-                  <p className="text-[11px] font-bold text-amber-300">{voiceState.error}</p>
+                  <div
+                    role="alert"
+                    className="rounded-lg bg-rose-950/85 border border-rose-400/60 px-2.5 py-2 text-[11px] font-bold text-rose-200 leading-relaxed break-words"
+                  >
+                    {voiceState.error}
+                  </div>
                 )}
               </div>
 

@@ -1717,11 +1717,11 @@ export class ChampionsMultiplayerClient {
     });
   }
 
-  private placePeerVoiceCall(): void {
+  private placePeerVoiceCall(forceReconnect = false): void {
     const activePeer = this.transportMode === 'peerjs' ? this.roomPeer : this.peer;
     const targetPeerId = this.transportMode === 'peerjs' ? this.p2pRemotePeerId : this.remoteVoicePeerId;
     if (!activePeer || activePeer.destroyed || !activePeer.open || !targetPeerId) return;
-    if (this.peerCall && this.peerCall.open) return;
+    if (!forceReconnect && this.peerCall && this.peerCall.open) return;
 
     const outgoingStream = this.localStream ?? this.getOrCreateSilentStream();
     try {
@@ -1946,14 +1946,14 @@ export class ChampionsMultiplayerClient {
     }
   }
 
-  private async replaceOutgoingAudioTrack(newTrack: MediaStreamTrack | null): Promise<void> {
+  private async replaceOutgoingAudioTrack(newTrack: MediaStreamTrack | null): Promise<boolean> {
     const activePc = this.peerCall?.peerConnection ?? this.pc;
-    if (!activePc) return;
+    if (!activePc) return false;
     const sender = activePc.getSenders().find((s) => s.track?.kind === 'audio' || !s.track);
     if (sender) {
       try {
         await sender.replaceTrack(newTrack);
-        return;
+        return true;
       } catch {
         // Fall through
       }
@@ -1961,7 +1961,57 @@ export class ChampionsMultiplayerClient {
     if (newTrack && this.localStream && this.pc && activePc === this.pc) {
       this.pc.addTrack(newTrack, this.localStream);
       await this.createAndSendOffer();
+      return true;
     }
+    return false;
+  }
+
+  /** Synchronously resumes voice AudioContext & unlocks remote audio playback inside a user tap gesture (Android PWA/WebView) */
+  public resumeVoiceAudioContext(): void {
+    try {
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+      if (AudioCtx) {
+        this.silentAudioCtx = this.silentAudioCtx ?? new AudioCtx();
+        if (this.silentAudioCtx.state !== 'running') {
+          void this.silentAudioCtx.resume().catch(() => {});
+        }
+      }
+    } catch {
+      // Ignore AudioContext unlock error
+    }
+    if (this.audioEl) {
+      void this.audioEl.play().catch(() => {});
+    }
+  }
+
+  private formatMicTechnicalError(err: unknown): string {
+    const rawName =
+      err && typeof err === 'object' && 'name' in err && (err as { name?: unknown }).name
+        ? String((err as { name?: unknown }).name)
+        : 'UnknownError';
+    const rawMsg =
+      err && typeof err === 'object' && 'message' in err && (err as { message?: unknown }).message
+        ? String((err as { message?: unknown }).message)
+        : '';
+
+    if (rawName === 'NotAllowedError' || rawName === 'PermissionDeniedError') {
+      return `فشل تشغيل الميكروفون (${rawName}): تم رفض الإذن — اسمح بإذن الميكروفون للتطبيق/المتصفح.`;
+    }
+    if (rawName === 'NotFoundError' || rawName === 'DevicesNotFoundError') {
+      return `فشل تشغيل الميكروفون (${rawName}): لم يتم العثور على ميكروفون على الجهاز.`;
+    }
+    if (rawName === 'NotReadableError' || rawName === 'TrackStartError') {
+      return `فشل تشغيل الميكروفون (${rawName}): الميكروفون مستخدم من تطبيق آخر حالياً.`;
+    }
+    if (rawName === 'SecurityError' || rawName === 'MediaDevicesUnavailable') {
+      return `فشل تشغيل الميكروفون (${rawName}): يتطلب اتصالاً آمناً HTTPS ودعم الميكروفون في WebView.`;
+    }
+    if (rawName === 'OverconstrainedError') {
+      return `فشل تشغيل الميكروفون (${rawName}): إعدادات الصوت غير مدعومة على هذا الجهاز.`;
+    }
+    return `فشل تشغيل الميكروفون (${rawName}${rawMsg ? `: ${rawMsg}` : ''}).`;
   }
 
   private broadcastVoiceStatus(micEnabled: boolean): void {
@@ -1983,11 +2033,19 @@ export class ChampionsMultiplayerClient {
     this.send({ type: 'voice:status', micEnabled });
   }
 
-  /** Optional microphone toggle (audio-only, zero camera) — requests mic permission ONLY when player chooses to unmute */
-  public async toggleMicrophone(): Promise<boolean> {
+  /**
+   * Optional microphone toggle (audio-only, zero camera).
+   * Accepts a pre-requested `getUserMedia({ audio: true })` Promise created synchronously as the VERY FIRST line of onClick
+   * so Android PWA / WebView always opens the native microphone permission dialog.
+   */
+  public async toggleMicrophone(
+    preRequestedStreamPromise?: Promise<MediaStream>,
+    syncError?: unknown,
+  ): Promise<boolean> {
     if (this.voiceState.micBusy) return this.voiceState.micEnabled;
 
-    if (this.voiceState.micEnabled) {
+    // Turning OFF / Muting
+    if (this.voiceState.micEnabled && !preRequestedStreamPromise && !syncError) {
       this.stopLocalMicStream();
       const silentTrack = this.getOrCreateSilentStream().getAudioTracks()[0] ?? null;
       await this.replaceOutgoingAudioTrack(silentTrack);
@@ -1996,64 +2054,93 @@ export class ChampionsMultiplayerClient {
       return false;
     }
 
-    if (
-      typeof navigator === 'undefined' ||
-      !navigator.mediaDevices ||
-      typeof navigator.mediaDevices.getUserMedia !== 'function'
-    ) {
-      this.emitVoiceState({
-        micEnabled: false,
-        error: 'الميكروفون غير متاح في هذا المتصفح — يمكنك اللعب بدونه بشكل طبيعي.',
-      });
-      return false;
-    }
-
-    this.emitVoiceState({ micBusy: true, error: null });
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        audio: {
-          echoCancellation: true,
-          noiseSuppression: true,
-          autoGainControl: true,
-        },
-        video: false,
-      });
-      this.localStream = stream;
-      const audioTrack = stream.getAudioTracks()[0] ?? null;
-
-      if (this.peerCall?.peerConnection && audioTrack) {
-        await this.replaceOutgoingAudioTrack(audioTrack);
-      } else if (
-        (this.transportMode === 'peerjs' && this.roomPeer?.open && this.p2pRemotePeerId) ||
-        (this.peer && this.peer.open && this.remoteVoicePeerId)
-      ) {
-        this.placePeerVoiceCall();
-      } else if (this.pc && audioTrack) {
-        const audioTransceiver = this.pc
-          .getTransceivers()
-          .find((t) => t.receiver.track?.kind === 'audio' || t.sender.track?.kind === 'audio');
-        if (audioTransceiver) {
-          audioTransceiver.direction = 'sendrecv';
-          await audioTransceiver.sender.replaceTrack(audioTrack);
-        } else {
-          this.pc.addTrack(audioTrack, stream);
-        }
-        await this.createAndSendOffer();
-      }
-
-      if (this.audioEl) {
-        void this.audioEl.play().catch(() => {});
-      }
-
-      this.emitVoiceState({ micEnabled: true, micBusy: false, error: null });
-      this.broadcastVoiceStatus(true);
-      return true;
-    } catch {
+    // Immediate synchronous error captured inside onClick (e.g. MediaDevicesUnavailable / SecurityError)
+    if (syncError) {
       this.stopLocalMicStream();
       this.emitVoiceState({
         micEnabled: false,
         micBusy: false,
-        error: 'لم يتم منح إذن الميكروفون — الإذن اختياري ويمكنك إكمال التحدي بدونه.',
+        error: this.formatMicTechnicalError(syncError),
+      });
+      return false;
+    }
+
+    // If caller didn't pre-invoke getUserMedia, invoke it IMMEDIATELY right here BEFORE any await or state mutation!
+    let streamPromise = preRequestedStreamPromise;
+    if (!streamPromise) {
+      if (
+        typeof navigator === 'undefined' ||
+        !navigator.mediaDevices ||
+        typeof navigator.mediaDevices.getUserMedia !== 'function'
+      ) {
+        this.emitVoiceState({
+          micEnabled: false,
+          micBusy: false,
+          error: this.formatMicTechnicalError({
+            name: 'MediaDevicesUnavailable',
+            message: 'navigator.mediaDevices.getUserMedia is not available',
+          }),
+        });
+        return false;
+      }
+      try {
+        streamPromise = navigator.mediaDevices.getUserMedia({ audio: true });
+      } catch (err) {
+        this.emitVoiceState({
+          micEnabled: false,
+          micBusy: false,
+          error: this.formatMicTechnicalError(err),
+        });
+        return false;
+      }
+    }
+
+    // Unlock/resume AudioContext synchronously on the same user tap gesture
+    this.resumeVoiceAudioContext();
+    this.emitVoiceState({ micBusy: true, error: null });
+
+    try {
+      const stream = await streamPromise;
+      this.stopLocalMicStream();
+      this.localStream = stream;
+      const audioTrack = stream.getAudioTracks()[0] ?? null;
+
+      // Immediately bind the live audio track to the active PeerJS MediaConnection (or place a fresh PeerJS call)
+      let boundToActiveCall = false;
+      if (this.peerCall?.peerConnection && audioTrack) {
+        boundToActiveCall = await this.replaceOutgoingAudioTrack(audioTrack);
+      }
+
+      if (!boundToActiveCall) {
+        if (
+          (this.transportMode === 'peerjs' && this.roomPeer?.open && this.p2pRemotePeerId) ||
+          (this.peer && this.peer.open && this.remoteVoicePeerId)
+        ) {
+          this.placePeerVoiceCall(true);
+        } else if (this.pc && audioTrack) {
+          const audioTransceiver = this.pc
+            .getTransceivers()
+            .find((t) => t.receiver.track?.kind === 'audio' || t.sender.track?.kind === 'audio');
+          if (audioTransceiver) {
+            audioTransceiver.direction = 'sendrecv';
+            await audioTransceiver.sender.replaceTrack(audioTrack);
+          } else {
+            this.pc.addTrack(audioTrack, stream);
+          }
+          await this.createAndSendOffer();
+        }
+      }
+
+      this.resumeVoiceAudioContext();
+      this.emitVoiceState({ micEnabled: true, micBusy: false, error: null });
+      this.broadcastVoiceStatus(true);
+      return true;
+    } catch (err) {
+      this.stopLocalMicStream();
+      this.emitVoiceState({
+        micEnabled: false,
+        micBusy: false,
+        error: this.formatMicTechnicalError(err),
       });
       return false;
     }

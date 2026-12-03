@@ -82,6 +82,26 @@ class SoundEngine {
     }
   }
 
+  /** Synchronously creates/resumes Web AudioContext directly inside a user touch gesture (Android WebView/PWA) */
+  public unlockAudioContext(): void {
+    try {
+      if (!this.ctx) {
+        const AudioCtx =
+          window.AudioContext ||
+          (window as unknown as { webkitAudioContext?: typeof AudioContext })
+            .webkitAudioContext;
+        if (AudioCtx) {
+          this.ctx = new AudioCtx();
+        }
+      }
+      if (this.ctx && this.ctx.state !== 'running') {
+        void this.ctx.resume().catch(() => {});
+      }
+    } catch {
+      // Ignore AudioContext unlock failures
+    }
+  }
+
   private ensureNoiseBuffer(ctx: AudioContext): AudioBuffer {
     if (this.seaBuffer && this.seaBuffer.sampleRate === ctx.sampleRate) {
       return this.seaBuffer;

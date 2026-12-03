@@ -955,6 +955,41 @@ export default function App() {
     [currentProfile, ensureMpClient, playerVehicleKind],
   );
 
+  const handleToggleChampionsMic = useCallback(
+    (preRequestedStreamPromise?: Promise<MediaStream>, syncError?: unknown) => {
+      let streamPromise = preRequestedStreamPromise;
+      let errObj = syncError;
+      const client = mpClientRef.current;
+
+      // If triggered directly from an in-game button (without a pre-requested promise),
+      // invoke getUserMedia({ audio: true }) synchronously as the very first command inside onClick!
+      if (!streamPromise && !errObj && client && !client.getVoiceState().micEnabled) {
+        try {
+          if (
+            typeof navigator !== 'undefined' &&
+            navigator.mediaDevices &&
+            typeof navigator.mediaDevices.getUserMedia === 'function'
+          ) {
+            streamPromise = navigator.mediaDevices.getUserMedia({ audio: true });
+          } else {
+            errObj = {
+              name: 'MediaDevicesUnavailable',
+              message: 'navigator.mediaDevices.getUserMedia is not available',
+            };
+          }
+        } catch (err) {
+          errObj = err;
+        }
+      }
+
+      // Immediately resume AudioContext(s) inside the same user touch gesture
+      soundFX.unlockAudioContext();
+      client?.resumeVoiceAudioContext();
+      void client?.toggleMicrophone(streamPromise, errObj);
+    },
+    [],
+  );
+
   const handleLocalTelemetry = useCallback(
     (data: {
       z: number;
@@ -2224,7 +2259,7 @@ export default function App() {
                 </span>
                 <button
                   type="button"
-                  onClick={() => void mpClientRef.current?.toggleMicrophone()}
+                  onClick={() => handleToggleChampionsMic()}
                   disabled={mpVoiceState.micBusy}
                   className={`px-2 py-0.5 rounded-lg flex items-center gap-1 text-[10px] font-black border ${
                     mpVoiceState.micEnabled
@@ -2238,7 +2273,11 @@ export default function App() {
                 </button>
                 <button
                   type="button"
-                  onClick={() => mpClientRef.current?.toggleSpeakerMute()}
+                  onClick={() => {
+                    soundFX.unlockAudioContext();
+                    mpClientRef.current?.resumeVoiceAudioContext();
+                    mpClientRef.current?.toggleSpeakerMute();
+                  }}
                   className={`p-1 rounded-lg border ${
                     mpVoiceState.speakerMuted
                       ? 'bg-rose-500/30 border-rose-400 text-rose-200'
@@ -2266,17 +2305,8 @@ export default function App() {
 
           {/* Small Dedicated Corner Microphone Mute/Unmute Icon Button (Voice-only, zero chat/camera) */}
           {mpRoom && mpRoom.status === 'playing' && gameState === 'PLAYING' && (
-            <button
-              type="button"
-              onClick={() => void mpClientRef.current?.toggleMicrophone()}
-              disabled={mpVoiceState.micBusy}
-              aria-label={mpVoiceState.micEnabled ? 'كتم الميكروفون' : 'فتح الميكروفون'}
-              title={mpVoiceState.micEnabled ? 'كتم الميكروفون' : 'فتح الميكروفون'}
-              className={`pointer-events-auto flex items-center justify-center w-11 h-11 rounded-full border-2 shadow-lg transition-transform active:scale-95 ${
-                mpVoiceState.micEnabled
-                  ? 'bg-emerald-500 border-emerald-200 text-slate-950 shadow-emerald-500/40'
-                  : 'bg-[#090f1d]/90 border-rose-400/70 text-rose-200 hover:bg-[#131d33]'
-              }`}
+            <div
+              className="pointer-events-auto flex items-center gap-2"
               style={{
                 position: 'absolute',
                 top: 'calc(max(10px, env(safe-area-inset-top)) + 68px)',
@@ -2284,18 +2314,40 @@ export default function App() {
                 zIndex: 35,
               }}
             >
-              {mpVoiceState.micEnabled ? (
-                <Mic className="w-5 h-5" />
-              ) : (
-                <MicOff className="w-5 h-5" />
+              <button
+                type="button"
+                onClick={() => handleToggleChampionsMic()}
+                disabled={mpVoiceState.micBusy}
+                aria-label={mpVoiceState.micEnabled ? 'كتم الميكروفون' : 'فتح الميكروفون'}
+                title={mpVoiceState.micEnabled ? 'كتم الميكروفون' : 'فتح الميكروفون'}
+                className={`relative flex items-center justify-center w-11 h-11 rounded-full border-2 shadow-lg transition-transform active:scale-95 shrink-0 ${
+                  mpVoiceState.micEnabled
+                    ? 'bg-emerald-500 border-emerald-200 text-slate-950 shadow-emerald-500/40'
+                    : 'bg-[#090f1d]/90 border-rose-400/70 text-rose-200 hover:bg-[#131d33]'
+                }`}
+              >
+                {mpVoiceState.micEnabled ? (
+                  <Mic className="w-5 h-5" />
+                ) : (
+                  <MicOff className="w-5 h-5" />
+                )}
+                {mpVoiceState.micEnabled && (
+                  <span
+                    aria-hidden="true"
+                    className="absolute -top-0.5 -right-0.5 w-3 h-3 rounded-full bg-emerald-300 border border-slate-950 animate-pulse"
+                  />
+                )}
+              </button>
+              {mpVoiceState.error && (
+                <div
+                  dir="rtl"
+                  role="alert"
+                  className="max-w-[230px] rounded-xl bg-rose-950/92 border border-rose-400/70 px-2.5 py-1.5 text-[10px] font-bold text-rose-100 shadow-lg leading-snug"
+                >
+                  {mpVoiceState.error}
+                </div>
               )}
-              {mpVoiceState.micEnabled && (
-                <span
-                  aria-hidden="true"
-                  className="absolute -top-0.5 -right-0.5 w-3 h-3 rounded-full bg-emerald-300 border border-slate-950 animate-pulse"
-                />
-              )}
-            </button>
+            </div>
           )}
 
           {/* 3-Second Transparent Intro Hint Only (المنتزه - بحري · ملف دوران · لف وارجع) — Auto-unmounts after 3 seconds, zero background */}
@@ -2375,7 +2427,7 @@ export default function App() {
                       <div className="grid grid-cols-2 gap-2">
                         <button
                           type="button"
-                          onClick={() => void mpClientRef.current?.toggleMicrophone()}
+                          onClick={() => handleToggleChampionsMic()}
                           disabled={mpVoiceState.micBusy}
                           className={`py-2 px-3 rounded-xl font-bold text-xs flex items-center justify-center gap-1.5 border ${
                             mpVoiceState.micEnabled
@@ -2835,8 +2887,12 @@ export default function App() {
           setChallengeResult(null);
           setMpError(null);
         }}
-        onToggleMic={() => void mpClientRef.current?.toggleMicrophone()}
-        onToggleSpeaker={() => mpClientRef.current?.toggleSpeakerMute()}
+        onToggleMic={handleToggleChampionsMic}
+        onToggleSpeaker={() => {
+          soundFX.unlockAudioContext();
+          mpClientRef.current?.resumeVoiceAudioContext();
+          mpClientRef.current?.toggleSpeakerMute();
+        }}
         onOpenProfile={() => setProfileModalOpen(true)}
         onOpenModeration={(target) => openModerationModal(target)}
         onClose={() => setChampionsModalOpen(false)}
