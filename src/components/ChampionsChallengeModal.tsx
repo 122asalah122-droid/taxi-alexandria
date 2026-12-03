@@ -127,13 +127,21 @@ export const ChampionsChallengeModal: React.FC<ChampionsChallengeModalProps> = (
                 تحدي الأبطال — لعب ثنائي أونلاين
               </h2>
               <div className="text-[11px] text-slate-300 font-bold flex items-center gap-1.5">
-                <Wifi className="w-3 h-3 text-emerald-400" />
+                <Wifi
+                  className={`w-3 h-3 ${
+                    connectionStatus === 'connected'
+                      ? 'text-emerald-400'
+                      : connectionStatus === 'connecting'
+                        ? 'text-amber-300 animate-pulse'
+                        : 'text-sky-300'
+                  }`}
+                />
                 <span>
                   {connectionStatus === 'connected'
-                    ? 'متصل بالخادم · غرف بكود ٤ أرقام'
+                    ? 'متصل وجاهز · غرف بكود ٤ أرقام'
                     : connectionStatus === 'connecting'
-                      ? 'جاري الاتصال بالخادم...'
-                      : 'جاهز للاتصال · غرف بكود ٤ أرقام'}
+                      ? 'جاري تجهيز الاتصال السريع...'
+                      : 'جاهز للإنشاء · كود ٤ أرقام فوري'}
                 </span>
               </div>
             </div>
@@ -301,25 +309,29 @@ export const ChampionsChallengeModal: React.FC<ChampionsChallengeModalProps> = (
             </>
           ) : (
             <>
-              {/* Active Room Lobby View */}
-              <div className="rounded-2xl bg-[#111C2E] border-2 border-[#ffd700]/70 p-4 text-center space-y-2">
-                <div className="text-xs font-bold text-slate-300">
-                  كود غرفة تحدي الأبطال ({MODE_LABELS[room.mode].title})
+              {/* Active Room Lobby View — Instant Prominent 4-Digit Room Code */}
+              <div className="rounded-2xl bg-gradient-to-b from-[#16243B] to-[#0E1828] border-2 border-[#ffd700] p-4 text-center space-y-3 shadow-[0_0_24px_rgba(255,215,0,0.18)]">
+                <div className="flex items-center justify-center gap-2 text-xs font-extrabold text-amber-200">
+                  <span>كود غرفة تحدي الأبطال ({MODE_LABELS[room.mode].title})</span>
                 </div>
-                <div className="flex items-center justify-center gap-3">
-                  <span
-                    dir="ltr"
-                    className="text-3xl sm:text-4xl font-mono font-black tracking-[0.3em] text-[#ffd700]"
-                  >
-                    {room.code}
-                  </span>
+                <div className="flex items-center justify-center gap-2" dir="ltr">
+                  {room.code.padEnd(4, '0').slice(0, 4).split('').map((digit, idx) => (
+                    <span
+                      key={idx}
+                      className="w-12 h-14 sm:w-14 sm:h-16 rounded-xl bg-[#09111E] border-2 border-[#ffd700]/80 flex items-center justify-center text-3xl sm:text-4xl font-mono font-black text-[#ffd700] shadow-inner"
+                    >
+                      {digit}
+                    </span>
+                  ))}
+                </div>
+                <div className="flex items-center justify-center">
                   <button
                     type="button"
                     onClick={handleCopyCode}
-                    className="px-3 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-xs font-black text-white flex items-center gap-1"
+                    className="px-4 py-2 rounded-xl bg-[#ffd700]/15 hover:bg-[#ffd700]/25 border border-[#ffd700]/50 text-xs font-black text-[#ffd700] flex items-center gap-1.5 transition-colors"
                   >
                     {copied ? <Check className="w-4 h-4 text-emerald-400" /> : <Copy className="w-4 h-4" />}
-                    <span>{copied ? 'تم النسخ' : 'نسخ'}</span>
+                    <span>{copied ? 'تم نسخ الكود!' : 'نسخ كود الغرفة'}</span>
                   </button>
                 </div>
                 <div className="text-[11px] font-bold text-sky-300">

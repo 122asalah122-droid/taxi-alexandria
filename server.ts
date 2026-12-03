@@ -716,7 +716,11 @@ async function startServer() {
         const badge = sanitizeBadge(msg.badge);
         const vehicleKind = sanitizeText(msg.vehicleKind, 24, mode === 'taxi_classic' ? 'taxi' : 'vespa');
 
-        const code = generateFourDigitCode();
+        const preferredCode = sanitizeCode(msg.preferredCode);
+        const code =
+          preferredCode.length === 4 && !rooms.has(preferredCode)
+            ? preferredCode
+            : generateFourDigitCode();
         const player: ServerPlayer = {
           id: playerId,
           nickname,
@@ -766,12 +770,21 @@ async function startServer() {
       if (type === 'room:join') {
         const code = sanitizeCode(msg.code);
         if (code.length !== 4) {
-          sendJson(ws, { type: 'room:error', message: 'أدخل كود الغرفة المكون من ٤ أرقام فقط.' });
+          sendJson(ws, {
+            type: 'room:error',
+            errorCode: 'INVALID_CODE',
+            message: 'أدخل كود الغرفة المكون من ٤ أرقام فقط.',
+          });
           return;
         }
         const room = rooms.get(code);
         if (!room) {
-          sendJson(ws, { type: 'room:error', message: `الغرفة رقم ${code} غير موجودة أو انتهت.` });
+          sendJson(ws, {
+            type: 'room:error',
+            errorCode: 'ROOM_NOT_FOUND',
+            code,
+            message: `الغرفة رقم ${code} غير موجودة أو انتهت.`,
+          });
           return;
         }
 
