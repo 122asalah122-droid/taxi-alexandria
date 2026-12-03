@@ -47,6 +47,10 @@ import {
   VoiceUiState,
 } from './game/multiplayerClient';
 import {
+  getAppCreator24Context,
+  registerAndroidBackHandler,
+} from './game/appCreator24';
+import {
   ADMOB_CONFIG,
   getRewardedAdQuotaStatus,
   hideBottomBannerAd,
@@ -966,7 +970,83 @@ export default function App() {
         setMicPermissionGranted(true);
       }
     });
-  }, []);
+
+    // If launched from AppCreator24 Web Section with user nickname query param (?nombre / ?user), apply once if still default
+    const ac24 = getAppCreator24Context();
+    if (ac24.externalUserName) {
+      updateProgress((prev) => {
+        const curName = prev.playerProfile?.nickname ?? 'بطل إسكندرية';
+        if (curName !== 'بطل إسكندرية' && curName.trim().length > 0) return prev;
+        return {
+          ...prev,
+          playerProfile: {
+            nickname: ac24.externalUserName!,
+            badge: prev.playerProfile?.badge ?? '🚕',
+          },
+        };
+      });
+    }
+  }, [updateProgress]);
+
+  // AppCreator24 Android WebView lifecycle: pause audio smoothly when backgrounded / native ad opens, and handle hardware Back button cleanly
+  useEffect(() => {
+    const onVisibility = () => {
+      if (document.hidden) {
+        soundFX.stopEngineLoop();
+        soundFX.stopSeaAmbience();
+        soundFX.stopPoliceChaseSiren();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+
+    const unregisterBack = registerAndroidBackHandler(() => {
+      if (micPermissionModalOpen) {
+        setMicPermissionModalOpen(false);
+        return true;
+      }
+      if (moderationModalOpen) {
+        setModerationModalOpen(false);
+        return true;
+      }
+      if (profileModalOpen) {
+        setProfileModalOpen(false);
+        return true;
+      }
+      if (controlsModalOpen) {
+        setControlsModalOpen(false);
+        return true;
+      }
+      if (championsModalOpen) {
+        setChampionsModalOpen(false);
+        return true;
+      }
+      if (riderModalOpen) {
+        setRiderModalOpen(false);
+        return true;
+      }
+      if (gameState === 'PLAYING') {
+        soundFX.stopEngineLoop();
+        soundFX.stopSeaAmbience();
+        soundFX.stopPoliceChaseSiren();
+        setGameState('PAUSED');
+        return true;
+      }
+      return false;
+    });
+
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibility);
+      unregisterBack();
+    };
+  }, [
+    championsModalOpen,
+    controlsModalOpen,
+    gameState,
+    micPermissionModalOpen,
+    moderationModalOpen,
+    profileModalOpen,
+    riderModalOpen,
+  ]);
 
   const handleGrantMicFromModal = useCallback(
     (streamPromise?: Promise<MediaStream>, syncError?: unknown) => {

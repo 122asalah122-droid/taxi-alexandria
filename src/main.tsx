@@ -1,7 +1,10 @@
 import { createRoot } from 'react-dom/client';
 import { registerSW } from 'virtual:pwa-register';
 import App from './App.tsx';
+import { initAppCreator24Runtime } from './game/appCreator24';
 import './index.css';
+
+initAppCreator24Runtime();
 
 if (import.meta.env.PROD) {
   // Silent asset caching for smooth Play Store / WebView performance (no external install prompts)

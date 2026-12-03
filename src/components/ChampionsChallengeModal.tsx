@@ -7,6 +7,7 @@ import {
   Mic,
   MicOff,
   Play,
+  Share2,
   ShieldAlert,
   Trophy,
   UserPen,
@@ -16,6 +17,7 @@ import {
   Wifi,
   X,
 } from 'lucide-react';
+import { shareChampionsRoomCode } from '../game/appCreator24';
 import { formatEgp } from '../game/data';
 import {
   canOpenNativeAndroidSettings,
@@ -113,6 +115,15 @@ export const ChampionsChallengeModal: React.FC<ChampionsChallengeModalProps> = (
       window.setTimeout(() => setCopied(false), 1800);
     } catch {
       // Ignore clipboard permission errors
+    }
+  };
+
+  const handleShareCode = async () => {
+    if (!room) return;
+    const res = await shareChampionsRoomCode(room.code);
+    if (res === 'copied') {
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1800);
     }
   };
 
@@ -333,7 +344,7 @@ export const ChampionsChallengeModal: React.FC<ChampionsChallengeModalProps> = (
                     </span>
                   ))}
                 </div>
-                <div className="flex items-center justify-center">
+                <div className="flex items-center justify-center gap-2">
                   <button
                     type="button"
                     onClick={handleCopyCode}
@@ -341,6 +352,14 @@ export const ChampionsChallengeModal: React.FC<ChampionsChallengeModalProps> = (
                   >
                     {copied ? <Check className="w-4 h-4 text-emerald-400" /> : <Copy className="w-4 h-4" />}
                     <span>{copied ? 'تم نسخ الكود!' : 'نسخ كود الغرفة'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleShareCode()}
+                    className="px-4 py-2 rounded-xl bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/50 text-xs font-black text-emerald-200 flex items-center gap-1.5 transition-colors"
+                  >
+                    <Share2 className="w-4 h-4" />
+                    <span>مشاركة الكود</span>
                   </button>
                 </div>
                 <div className="text-[11px] font-bold text-sky-300">

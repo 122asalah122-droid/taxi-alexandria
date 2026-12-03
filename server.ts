@@ -458,14 +458,49 @@ async function buildIceServersResponse() {
 async function startServer() {
   const app = express();
   app.set('trust proxy', 1);
-  app.use((_req, res, next) => {
-    res.setHeader('Permissions-Policy', 'microphone=(self)');
+  app.use((req, res, next) => {
+    res.setHeader('Permissions-Policy', 'microphone=(self), autoplay=(self), fullscreen=(self)');
+    if (req.path.startsWith('/api/')) {
+      res.setHeader('Access-Control-Allow-Origin', '*');
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+      if (req.method === 'OPTIONS') {
+        res.status(204).end();
+        return;
+      }
+    }
     next();
   });
   app.use(express.json({ limit: '32kb' }));
 
   app.get('/api/health', (_req, res) => {
     res.json({ ok: true, activeRooms: rooms.size, ts: Date.now() });
+  });
+
+  app.get('/api/appcreator24/config', (req, res) => {
+    const proto = (req.headers['x-forwarded-proto'] as string) || req.protocol || 'https';
+    const host = req.get('host') || 'localhost:3000';
+    const baseUrl = (process.env.APP_URL || `${proto}://${host}`).replace(/\/$/, '');
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({
+      platform: 'appcreator24',
+      appName: 'تكس الإسكندرية — تاكسي الكورنيش',
+      webSectionUrl: `${baseUrl}/?platform=appcreator24`,
+      admob: {
+        appId: 'ca-app-pub-2226579682603861~7973735969',
+        bannerUnitId: 'ca-app-pub-2226579682603861/6180928955',
+        interstitialUnitId: 'ca-app-pub-2226579682603861/5593104307',
+        rewardedUnitId: 'ca-app-pub-2226579682603861/1142723402',
+      },
+      recommendedWebSectionSettings: {
+        enableJavaScript: true,
+        openLinksInsideApp: true,
+        showTitleBar: false,
+        allowAudioAndMicrophone: true,
+        allowStorageAndCache: true,
+        fullscreen: true,
+      },
+    });
   });
 
   app.get('/api/mp/ice-servers', async (_req, res) => {

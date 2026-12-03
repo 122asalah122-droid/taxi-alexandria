@@ -25,6 +25,12 @@
     user-select: none;
   }
 
+  input,
+  textarea {
+    -webkit-user-select: text;
+    user-select: text;
+  }
+
   h1,
   h2,
   h3,
