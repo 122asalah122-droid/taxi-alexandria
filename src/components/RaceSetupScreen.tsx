@@ -9,11 +9,13 @@ import {
   Gift,
   Lock,
   Moon,
+  ShieldAlert,
   SlidersHorizontal,
   Sparkles,
   Sun,
   Sunset,
   Trophy,
+  UserPen,
   X,
   Zap,
 } from 'lucide-react';
@@ -53,6 +55,9 @@ interface RaceSetupScreenProps {
   onOpenControls: () => void;
   onBackToMenu: () => void;
   onStartRace: () => void;
+  onOpenChampionsChallenge?: () => void;
+  onOpenProfile?: () => void;
+  onOpenModeration?: () => void;
 }
 
 const DIFFICULTY_OPTIONS: { id: RaceDifficulty; label: string }[] = [
@@ -522,6 +527,9 @@ export const RaceSetupScreen: React.FC<RaceSetupScreenProps> = ({
   onOpenControls,
   onBackToMenu,
   onStartRace,
+  onOpenChampionsChallenge,
+  onOpenProfile,
+  onOpenModeration,
 }) => {
   const [bikePickerOpen, setBikePickerOpen] = useState(false);
 
@@ -589,6 +597,42 @@ export const RaceSetupScreen: React.FC<RaceSetupScreenProps> = ({
               <span>تمرين حر - Practice</span>
             </button>
           </div>
+
+          {onOpenChampionsChallenge && (
+            <button
+              type="button"
+              onClick={onOpenChampionsChallenge}
+              className="min-h-[44px] px-3.5 rounded-xl bg-amber-400 hover:bg-amber-300 border border-amber-200 text-slate-950 font-black text-xs sm:text-sm flex items-center gap-1.5 whitespace-nowrap shrink-0 shadow-md"
+            >
+              <Trophy className="w-4 h-4 shrink-0" />
+              <span>تحدي الأبطال (ثنائي)</span>
+            </button>
+          )}
+
+          {onOpenProfile && (
+            <button
+              type="button"
+              onClick={onOpenProfile}
+              className="min-h-[44px] px-3 rounded-xl bg-slate-950/95 hover:bg-slate-900 border border-sky-400/40 text-white font-black text-xs flex items-center gap-1.5 whitespace-nowrap shrink-0"
+              title="الاسم المستعار والشعار"
+            >
+              <span className="text-sm leading-none">{progress.playerProfile?.badge || '🚕'}</span>
+              <span className="max-w-[105px] truncate">{progress.playerProfile?.nickname || 'بطل إسكندرية'}</span>
+              <UserPen className="w-3.5 h-3.5 text-sky-300 shrink-0" />
+            </button>
+          )}
+
+          {onOpenModeration && (
+            <button
+              type="button"
+              onClick={onOpenModeration}
+              className="min-h-[44px] px-2.5 rounded-xl bg-rose-950/90 hover:bg-rose-900 border border-rose-400/45 text-rose-100 font-black text-xs flex items-center gap-1 whitespace-nowrap shrink-0"
+              title="حظر وإبلاغ"
+            >
+              <ShieldAlert className="w-3.5 h-3.5 text-rose-300 shrink-0" />
+              <span>حظر وإبلاغ</span>
+            </button>
+          )}
         </div>
 
         <div className="order-2 sm:order-3 flex items-center gap-2 flex-wrap justify-end">

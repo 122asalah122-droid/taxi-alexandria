@@ -1489,6 +1489,26 @@ export const DEFAULT_OWNED_MOTO_PARTS: string[] = [
   'horn:classic',
 ];
 
+export const PLAYER_BADGE_OPTIONS: Array<{ icon: string; label: string }> = [
+  { icon: '👑', label: 'تاج البطل' },
+  { icon: '🚕', label: 'تاكسي إسكندرية' },
+  { icon: '🏍️', label: 'الشبح' },
+  { icon: '⚡', label: 'الصاعقة' },
+  { icon: '🦁', label: 'الأسد' },
+  { icon: '🔥', label: 'النجم الناري' },
+  { icon: '🏆', label: 'الكأس' },
+  { icon: '🌊', label: 'موج البحر' },
+  { icon: '🏁', label: 'السباق' },
+  { icon: '⭐', label: 'النجم الذهبي' },
+  { icon: '🛡️', label: 'الدرع' },
+  { icon: '🎯', label: 'القناص' },
+];
+
+export const DEFAULT_PLAYER_PROFILE = {
+  nickname: 'بطل إسكندرية',
+  badge: '👑',
+};
+
 export const DEFAULT_PROGRESS: PlayerProgress = {
   wallet: 0,
   pendingFines: 0,
@@ -1514,6 +1534,9 @@ export const DEFAULT_PROGRESS: PlayerProgress = {
   motoTuning: { ...DEFAULT_MOTO_TUNING },
   ownedMotoParts: [...DEFAULT_OWNED_MOTO_PARTS],
   adsRemoved: false,
+  playerProfile: { ...DEFAULT_PLAYER_PROFILE },
+  challengeEarnings: 0,
+  pendingChallengeDebts: [],
 };
 
 export const DEFAULT_CONTROLS: ControlSettings = {
@@ -1616,6 +1639,38 @@ export function loadProgress(): PlayerProgress {
       },
       ownedMotoParts: mergedOwned,
       adsRemoved: Boolean(parsed.adsRemoved),
+      playerProfile: {
+        nickname:
+          typeof parsed.playerProfile?.nickname === 'string' &&
+          parsed.playerProfile.nickname.trim().length >= 2
+            ? parsed.playerProfile.nickname.trim().slice(0, 18)
+            : DEFAULT_PLAYER_PROFILE.nickname,
+        badge:
+          typeof parsed.playerProfile?.badge === 'string' &&
+          PLAYER_BADGE_OPTIONS.some((b) => b.icon === parsed.playerProfile?.badge)
+            ? parsed.playerProfile.badge
+            : DEFAULT_PLAYER_PROFILE.badge,
+      },
+      challengeEarnings: Math.max(0, Number(parsed.challengeEarnings) || 0),
+      pendingChallengeDebts: Array.isArray(parsed.pendingChallengeDebts)
+        ? parsed.pendingChallengeDebts
+            .filter(
+              (d) =>
+                d &&
+                typeof d.matchId === 'string' &&
+                typeof d.creditorId === 'string' &&
+                Number(d.remainingEgp) > 0,
+            )
+            .map((d) => ({
+              matchId: String(d.matchId).slice(0, 64),
+              creditorId: String(d.creditorId).slice(0, 64),
+              creditorName: String(d.creditorName || 'المنافس').slice(0, 24),
+              creditorBadge: String(d.creditorBadge || '🏆').slice(0, 8),
+              remainingEgp: Math.max(0, Math.round(Number(d.remainingEgp) || 0)),
+              totalWagerEgp: Math.max(1, Math.round(Number(d.totalWagerEgp) || 200)),
+              createdAt: typeof d.createdAt === 'string' ? d.createdAt : new Date().toISOString(),
+            }))
+        : [],
     };
   } catch {
     return { ...DEFAULT_PROGRESS, dailyDate: getTodayDateKey() };

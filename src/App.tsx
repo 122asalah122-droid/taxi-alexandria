@@ -8,27 +8,41 @@ import {
   Gift,
   Lock,
   MapPin,
+  Mic,
+  MicOff,
   Moon,
   Pause,
   Play,
   RotateCcw,
+  ShieldAlert,
   SlidersHorizontal,
   Sun,
   Sunset,
   TrendingUp,
   Trophy,
+  UserPen,
   Users,
   Volume2,
   VolumeX,
   X,
 } from 'lucide-react';
+import { ChampionsChallengeModal } from './components/ChampionsChallengeModal';
 import { ControlSettingsModal } from './components/ControlSettingsModal';
 import { GameScene3D } from './components/GameScene3D';
 import { GarageView } from './components/GarageView';
 import { LandmarksView } from './components/LandmarksView';
 import { MotoGarageScreen } from './components/MotoGarageScreen';
+import { PlayerModerationModal } from './components/PlayerModerationModal';
+import { PlayerProfileModal } from './components/PlayerProfileModal';
 import { RaceSetupScreen } from './components/RaceSetupScreen';
 import { SeaSoundButton } from './components/SeaSoundButton';
+import {
+  ChampionsMultiplayerClient,
+  getLocalPlayerId,
+  loadBlockedPlayers,
+  saveBlockedPlayers,
+  VoiceUiState,
+} from './game/multiplayerClient';
 import {
   ADMOB_CONFIG,
   getRewardedAdQuotaStatus,
@@ -69,16 +83,24 @@ import {
   ActiveTab,
   AlexDistrictId,
   AtmosphereMode,
+  BlockedPlayerEntry,
   CameraMode,
+  ChallengePayoutEvent,
+  ChampionsMode,
+  ChampionsRemoteTelemetry,
+  ChampionsRoomState,
   ControlSettings,
   GameMode,
   GameState,
   HudSnapshot,
   MotoTuningConfig,
+  PendingChallengeDebt,
+  PlayerProfile,
   PlayerProgress,
   PlayerVehicleKind,
   RaceBikeId,
   RaceConfig,
+  ReportReasonId,
   RunSummary,
   UpgradeLevels,
 } from './game/types';
@@ -176,6 +198,60 @@ export default function App() {
   const billingToastTimerRef = useRef<number | null>(null);
   const creditedEarningsRef = useRef(0);
   const creditedTripsRef = useRef(0);
+
+  // 2-Player Online "تحدي الأبطال" + Profile + Moderation state
+  const localPlayerIdRef = useRef<string>(getLocalPlayerId());
+  const mpClientRef = useRef<ChampionsMultiplayerClient | null>(null);
+  const remoteTelemetryRef = useRef<ChampionsRemoteTelemetry | null>(null);
+  const settledMatchIdsRef = useRef<Set<string>>(new Set());
+  const settledPayoutIdsRef = useRef<Set<string>>(new Set());
+  const wagerBannerTimerRef = useRef<number | null>(null);
+  const [wagerBannerMsg, setWagerBannerMsg] = useState<string | null>(null);
+
+  const [championsModalOpen, setChampionsModalOpen] = useState(false);
+  const [championsDefaultMode, setChampionsDefaultMode] = useState<ChampionsMode>('taxi_classic');
+  const [profileModalOpen, setProfileModalOpen] = useState(false);
+  const [moderationModalOpen, setModerationModalOpen] = useState(false);
+  const [moderationTarget, setModerationTarget] = useState<{
+    playerId: string;
+    nickname: string;
+    badge: string;
+  } | null>(null);
+  const [blockedPlayers, setBlockedPlayers] = useState<BlockedPlayerEntry[]>(() => loadBlockedPlayers());
+  const blockedPlayersRef = useRef<BlockedPlayerEntry[]>(blockedPlayers);
+  blockedPlayersRef.current = blockedPlayers;
+  const [mpConnectionStatus, setMpConnectionStatus] = useState<
+    'disconnected' | 'connecting' | 'connected'
+  >('disconnected');
+  const [mpRoom, setMpRoom] = useState<ChampionsRoomState | null>(null);
+  const [mpError, setMpError] = useState<string | null>(null);
+  const [mpVoiceState, setMpVoiceState] = useState<VoiceUiState>({
+    micEnabled: false,
+    micBusy: false,
+    speakerMuted: false,
+    remoteConnected: false,
+    turnActive: false,
+    error: null,
+  });
+  const [challengeResult, setChallengeResult] = useState<{
+    room: ChampionsRoomState;
+    wagerEgp: number;
+    localDeltaEgp: number;
+    paidNowEgp: number;
+    remainingDeferredEgp: number;
+    receivedPayoutEgp: number;
+  } | null>(null);
+
+  const showWagerBanner = useCallback((msg: string) => {
+    setWagerBannerMsg(msg);
+    if (wagerBannerTimerRef.current !== null) {
+      window.clearTimeout(wagerBannerTimerRef.current);
+    }
+    wagerBannerTimerRef.current = window.setTimeout(() => {
+      setWagerBannerMsg(null);
+      wagerBannerTimerRef.current = null;
+    }, 5500);
+  }, []);
 
   const adsRemoved = Boolean(progress.adsRemoved);
 
@@ -342,8 +418,38 @@ export default function App() {
     [launchDrive, progress.selectedMotoId],
   );
 
+  const settleLocalLossRef = useRef<
+    (params: {
+      matchId: string;
+      creditorId: string;
+      creditorName: string;
+      creditorBadge: string;
+      amount: number;
+      reason: string;
+    }) => { paidNow: number; remaining: number }
+  >(() => ({ paidNow: 0, remaining: 0 }));
+
   const handleBackFromPlay = useCallback(() => {
     setControlsModalOpen(false);
+    setChallengeResult(null);
+    if (mpRoom && mpRoom.status === 'playing') {
+      const opp = mpRoom.players.find((p) => p.id !== localPlayerIdRef.current);
+      if (opp && mpRoom.matchId) {
+        settleLocalLossRef.current({
+          matchId: mpRoom.matchId,
+          creditorId: opp.id,
+          creditorName: opp.nickname,
+          creditorBadge: opp.badge,
+          amount: mpRoom.wagerEgp || 200,
+          reason: 'انسحاب من تحدي الأبطال',
+        });
+      }
+      mpClientRef.current?.leaveRoom();
+      remoteTelemetryRef.current = null;
+    } else if (mpRoom && mpRoom.status === 'finished') {
+      mpClientRef.current?.leaveRoom();
+      remoteTelemetryRef.current = null;
+    }
     setActiveTab('play');
     if (mode === 'race') {
       setGameState('RACE_SETUP');
@@ -352,7 +458,7 @@ export default function App() {
     } else {
       setGameState('TITLE_MENU');
     }
-  }, [mode]);
+  }, [mode, mpRoom]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -400,23 +506,88 @@ export default function App() {
       creditedEarningsRef.current += safeAmt;
       if (tripCompleted) creditedTripsRef.current += 1;
       const today = getTodayDateKey();
+
+      // Compute any automatic deduction for owed Champions Challenge wagers FIRST so the winner gets paid live!
+      const repaymentsToSend: Array<{
+        matchId: string;
+        creditorId: string;
+        creditorName: string;
+        amount: number;
+        remainingAfter: number;
+      }> = [];
+
       updateProgress((prev) => {
         const sameDay = prev.dailyDate === today;
+        let available = safeAmt;
+
+        // 1. Deduct pending Champions Challenge debts directly from new revenue & transfer live to the winner
+        const nextChallengeDebts: PendingChallengeDebt[] = [];
+        for (const debt of prev.pendingChallengeDebts ?? []) {
+          if (available > 0 && debt.remainingEgp > 0) {
+            const pay = Math.min(available, debt.remainingEgp);
+            available -= pay;
+            const rem = debt.remainingEgp - pay;
+            repaymentsToSend.push({
+              matchId: debt.matchId,
+              creditorId: debt.creditorId,
+              creditorName: debt.creditorName,
+              amount: pay,
+              remainingAfter: rem,
+            });
+            if (rem > 0) {
+              nextChallengeDebts.push({ ...debt, remainingEgp: rem });
+            }
+          } else if (debt.remainingEgp > 0) {
+            nextChallengeDebts.push(debt);
+          }
+        }
+
+        // 2. Deduct any unpaid traffic/red-light fines from remaining revenue
         const currentDebt = Math.max(0, prev.pendingFines ?? 0);
-        const fineDeducted = Math.min(currentDebt, safeAmt);
-        const netRevenue = safeAmt - fineDeducted;
+        const fineDeducted = Math.min(currentDebt, available);
+        const netRevenue = available - fineDeducted;
+
         return {
           ...prev,
           wallet: prev.wallet + netRevenue,
           pendingFines: currentDebt - fineDeducted,
+          pendingChallengeDebts: nextChallengeDebts,
           dailyEarnings: (sameDay ? (prev.dailyEarnings ?? 0) : 0) + netRevenue,
           dailyTrips: (sameDay ? (prev.dailyTrips ?? 0) : 0) + (tripCompleted ? 1 : 0),
           dailyDate: today,
           totalTrips: prev.totalTrips + (tripCompleted ? 1 : 0),
         };
       });
+
+      if (repaymentsToSend.length > 0) {
+        const prof = progressRef.current.playerProfile ?? {
+          nickname: 'بطل إسكندرية',
+          badge: '🚕',
+        };
+        let totalRepaid = 0;
+        let lastCreditor = '';
+        let lastRemaining = 0;
+        for (const r of repaymentsToSend) {
+          totalRepaid += r.amount;
+          lastCreditor = r.creditorName;
+          lastRemaining = r.remainingAfter;
+          void mpClientRef.current?.reportWagerRepayment({
+            matchId: r.matchId,
+            debtorName: prof.nickname,
+            debtorBadge: prof.badge,
+            creditorId: r.creditorId,
+            amount: r.amount,
+            reason: 'تحويل تلقائي من إيراد الزباين (إيراد المسابقة)',
+          });
+        }
+        showWagerBanner(
+          lastRemaining > 0
+            ? `تم خصم ${formatEgp(totalRepaid)} ج.م من الإيراد وتحويلها لـ ${lastCreditor} (متبقي ${formatEgp(lastRemaining)} ج.م)`
+            : `تم سداد وتحويل ${formatEgp(totalRepaid)} ج.م بالكامل لـ ${lastCreditor} من إيراد المسابقة!`,
+        );
+      }
     },
-    [updateProgress],
+    [showWagerBanner, updateProgress],
   );
 
   const handleSpendMoney = useCallback(
@@ -447,6 +618,415 @@ export default function App() {
     },
     [updateProgress],
   );
+
+  // Refs for latest launch / settlement callbacks inside the persistent WS client
+  const launchDriveRef = useRef(launchDrive);
+  launchDriveRef.current = launchDrive;
+  const progressRef = useRef(progress);
+  progressRef.current = progress;
+  const raceConfigRef = useRef(raceConfig);
+  raceConfigRef.current = raceConfig;
+
+  const settleLocalLossDebt = useCallback(
+    (params: {
+      matchId: string;
+      creditorId: string;
+      creditorName: string;
+      creditorBadge: string;
+      amount: number;
+      reason: string;
+    }) => {
+      const key = `loss:${params.matchId}`;
+      if (settledMatchIdsRef.current.has(key)) {
+        return { paidNow: 0, remaining: 0 };
+      }
+      settledMatchIdsRef.current.add(key);
+
+      const safeAmt = Math.max(1, Math.round(params.amount));
+      const curWallet = Math.max(0, progressRef.current.wallet);
+      const paidNow = Math.min(curWallet, safeAmt);
+      const remaining = Math.max(0, safeAmt - paidNow);
+
+      updateProgress((prev) => {
+        const actualPaid = Math.min(prev.wallet, safeAmt);
+        const actualRem = Math.max(0, safeAmt - actualPaid);
+        const existingDebts = prev.pendingChallengeDebts ?? [];
+        const nextDebts =
+          actualRem > 0 && !existingDebts.some((d) => d.matchId === params.matchId)
+            ? [
+                ...existingDebts,
+                {
+                  matchId: params.matchId,
+                  creditorId: params.creditorId,
+                  creditorName: params.creditorName,
+                  creditorBadge: params.creditorBadge,
+                  remainingEgp: actualRem,
+                  totalWagerEgp: safeAmt,
+                  createdAt: new Date().toISOString(),
+                },
+              ]
+            : existingDebts;
+        return {
+          ...prev,
+          wallet: Math.max(0, prev.wallet - actualPaid),
+          pendingChallengeDebts: nextDebts,
+        };
+      });
+
+      if (paidNow > 0) {
+        const prof = progressRef.current.playerProfile ?? {
+          nickname: 'بطل إسكندرية',
+          badge: '🚕',
+        };
+        void mpClientRef.current?.reportWagerRepayment({
+          matchId: params.matchId,
+          debtorName: prof.nickname,
+          debtorBadge: prof.badge,
+          creditorId: params.creditorId,
+          amount: paidNow,
+          reason: params.reason,
+        });
+      }
+
+      if (remaining > 0) {
+        showWagerBanner(
+          paidNow > 0
+            ? `تم خصم ${formatEgp(paidNow)} ج.م — والمتبقي ${formatEgp(remaining)} ج.م يُخصم تلقائياً من أول إيراد ويُحوّل لـ ${params.creditorName}`
+            : `رصيدك لا يكفي (${formatEgp(safeAmt)} ج.م) — سيتم الخصم مباشرة من أول إيراد وتحويله لـ ${params.creditorName}`,
+        );
+      } else {
+        showWagerBanner(
+          `تم خصم ${formatEgp(paidNow)} ج.م وتحويلها مباشرة لـ ${params.creditorName} (إيراد المسابقة)`,
+        );
+      }
+
+      soundFX.playGameOver();
+      return { paidNow, remaining };
+    },
+    [showWagerBanner, updateProgress],
+  );
+  settleLocalLossRef.current = settleLocalLossDebt;
+
+  const ensureMpClient = useCallback(() => {
+    if (mpClientRef.current) return mpClientRef.current;
+    const client = new ChampionsMultiplayerClient({
+      onConnectionChange: (status) => {
+        setMpConnectionStatus(status);
+        if (status === 'connected') setMpError(null);
+      },
+      onRoomUpdate: (nextRoom) => {
+        setMpRoom(nextRoom);
+        if (!nextRoom) {
+          remoteTelemetryRef.current = null;
+        }
+      },
+      onMatchStart: (room) => {
+        setMpRoom(room);
+        setChallengeResult(null);
+        setChampionsModalOpen(false);
+        setRiderModalOpen(false);
+        setMpError(null);
+        remoteTelemetryRef.current = null;
+
+        if (room.mode === 'taxi_classic') {
+          setStreetModeChoice({ mode: 'taxi_classic', vehicle: 'taxi' });
+          setMode('taxi_classic');
+          setPlayerVehicleKind('taxi');
+          setCameraMode('chase');
+        } else if (room.mode === 'superhero') {
+          const activeMoto = getMotoById(progressRef.current.selectedMotoId);
+          setMode('superhero');
+          setPlayerVehicleKind(activeMoto.isVespa ? 'vespa' : 'black_supermoto');
+          setCameraMode('hood');
+        } else {
+          const cfg = raceConfigRef.current;
+          const unlocked = progressRef.current.unlockedMotos ?? ['vespa_lv1'];
+          const targetId = unlocked.includes(cfg.bikeId)
+            ? cfg.bikeId
+            : (progressRef.current.selectedMotoId ?? 'vespa_lv1');
+          const chosenBike = getMotoById(targetId);
+          const nextCfg: RaceConfig = {
+            ...cfg,
+            bikeId: targetId,
+            trackId: room.raceTrackId || cfg.trackId,
+            subMode: 'race',
+          };
+          setRaceConfig(nextCfg);
+          saveRaceConfig(nextCfg);
+          setMode('race');
+          setPlayerVehicleKind(chosenBike.vehicleKind);
+          setCameraMode('hood');
+        }
+        launchDriveRef.current();
+      },
+      onMatchFinished: (room, wagerEgp) => {
+        setMpRoom(room);
+        // Immediately stop/close active 3D gameplay when match ends OR opponent withdraws!
+        soundFX.stopEngineLoop();
+        soundFX.stopSeaAmbience();
+        soundFX.stopPoliceChaseSiren();
+        setGameState((prev) => (prev === 'PLAYING' ? 'PAUSED' : prev));
+
+        const localId = localPlayerIdRef.current;
+        const matchId = room.matchId ?? `${room.code}:${room.startedAt ?? 'end'}`;
+        let localDeltaEgp = 0;
+        let paidNowEgp = 0;
+        let remainingDeferredEgp = 0;
+
+        if (!room.isDraw && room.winnerId) {
+          if (room.winnerId === localId) {
+            localDeltaEgp = wagerEgp;
+            soundFX.playDropoff();
+          } else {
+            localDeltaEgp = -wagerEgp;
+            const winnerPlayer = room.players.find((p) => p.id === room.winnerId);
+            if (winnerPlayer) {
+              const res = settleLocalLossRef.current({
+                matchId,
+                creditorId: winnerPlayer.id,
+                creditorName: winnerPlayer.nickname,
+                creditorBadge: winnerPlayer.badge,
+                amount: wagerEgp,
+                reason: room.finishReason || 'إيراد المسابقة',
+              });
+              paidNowEgp = res.paidNow;
+              remainingDeferredEgp = res.remaining;
+            }
+          }
+        }
+
+        setChallengeResult((prev) => ({
+          room,
+          wagerEgp,
+          localDeltaEgp,
+          paidNowEgp,
+          remainingDeferredEgp,
+          receivedPayoutEgp:
+            prev && prev.room.matchId === room.matchId ? prev.receivedPayoutEgp : 0,
+        }));
+      },
+      onWagerPayout: (payout: ChallengePayoutEvent) => {
+        if (!payout || payout.amount <= 0) return;
+        if (settledPayoutIdsRef.current.has(payout.id)) return;
+        settledPayoutIdsRef.current.add(payout.id);
+
+        const today = getTodayDateKey();
+        updateProgress((prev) => {
+          const sameDay = prev.dailyDate === today;
+          return {
+            ...prev,
+            wallet: prev.wallet + payout.amount,
+            challengeEarnings: (prev.challengeEarnings ?? 0) + payout.amount,
+            dailyEarnings: (sameDay ? (prev.dailyEarnings ?? 0) : 0) + payout.amount,
+            dailyDate: today,
+          };
+        });
+
+        setChallengeResult((prev) =>
+          prev && prev.room.matchId === payout.matchId
+            ? {
+                ...prev,
+                receivedPayoutEgp: prev.receivedPayoutEgp + payout.amount,
+                remainingDeferredEgp: payout.remainingAfter,
+              }
+            : prev,
+        );
+
+        soundFX.playDropoff();
+        showWagerBanner(
+          payout.remainingAfter > 0
+            ? `🏆 إيراد المسابقة: +${formatEgp(payout.amount)} ج.م من ${payout.fromPlayerBadge} ${payout.fromPlayerName} (متبقي ${formatEgp(payout.remainingAfter)} ج.م)`
+            : `🏆 إيراد المسابقة: +${formatEgp(payout.amount)} ج.م من ${payout.fromPlayerBadge} ${payout.fromPlayerName} أُضيفت لرصيدك!`,
+        );
+      },
+      onDebtNotice: (debt: PendingChallengeDebt, reason: string) => {
+        settleLocalLossRef.current({
+          matchId: debt.matchId,
+          creditorId: debt.creditorId,
+          creditorName: debt.creditorName,
+          creditorBadge: debt.creditorBadge,
+          amount: debt.remainingEgp,
+          reason,
+        });
+      },
+      onRemoteTelemetry: (tele) => {
+        remoteTelemetryRef.current = tele;
+      },
+      onError: (msg) => {
+        setMpError(msg);
+      },
+      onVoiceStateChange: (vState) => {
+        setMpVoiceState(vState);
+      },
+    });
+    client.setBlockedIds(blockedPlayersRef.current.map((b) => b.playerId));
+    mpClientRef.current = client;
+    return client;
+  }, [showWagerBanner, updateProgress]);
+
+  useEffect(() => {
+    const client = ensureMpClient();
+    client.connect();
+    void client.syncAccountState();
+    return () => {
+      if (wagerBannerTimerRef.current !== null) {
+        window.clearTimeout(wagerBannerTimerRef.current);
+      }
+      mpClientRef.current?.dispose();
+      mpClientRef.current = null;
+    };
+  }, [ensureMpClient]);
+
+  const currentProfile: PlayerProfile = progress.playerProfile ?? {
+    nickname: 'بطل إسكندرية',
+    badge: '🚕',
+  };
+
+  const openChampionsChallenge = useCallback(
+    (defaultM: ChampionsMode) => {
+      setChampionsDefaultMode(defaultM);
+      setMpError(null);
+      setRiderModalOpen(false);
+      const client = ensureMpClient();
+      client.connect();
+      setChampionsModalOpen(true);
+    },
+    [ensureMpClient],
+  );
+
+  const openModerationModal = useCallback(
+    (target: { playerId: string; nickname: string; badge: string } | null = null) => {
+      if (target) {
+        setModerationTarget(target);
+      } else {
+        const opp = mpRoom?.players.find((p) => p.id !== localPlayerIdRef.current) ?? null;
+        setModerationTarget(
+          opp ? { playerId: opp.id, nickname: opp.nickname, badge: opp.badge } : null,
+        );
+      }
+      setModerationModalOpen(true);
+    },
+    [mpRoom],
+  );
+
+  const handleSaveProfile = useCallback(
+    (nextProfile: PlayerProfile) => {
+      updateProgress((prev) => ({
+        ...prev,
+        playerProfile: nextProfile,
+      }));
+      mpClientRef.current?.updateProfile(nextProfile);
+    },
+    [updateProgress],
+  );
+
+  const handleCreateChampionsRoom = useCallback(
+    (selectedMode: ChampionsMode, durationSec: number) => {
+      setMpError(null);
+      const client = ensureMpClient();
+      client.connect();
+      const vehicleForMode =
+        selectedMode === 'taxi_classic'
+          ? 'taxi'
+          : getMotoById(progress.selectedMotoId).vehicleKind;
+      client.createRoom({
+        mode: selectedMode,
+        districtId: progress.selectedDistrictId,
+        raceTrackId: raceConfig.trackId,
+        durationSec,
+        profile: currentProfile,
+        vehicleKind: vehicleForMode,
+      });
+    },
+    [currentProfile, ensureMpClient, progress.selectedDistrictId, progress.selectedMotoId, raceConfig.trackId],
+  );
+
+  const handleJoinChampionsRoom = useCallback(
+    (code: string) => {
+      setMpError(null);
+      const client = ensureMpClient();
+      client.connect();
+      client.joinRoom({
+        code,
+        profile: currentProfile,
+        vehicleKind: playerVehicleKind,
+      });
+    },
+    [currentProfile, ensureMpClient, playerVehicleKind],
+  );
+
+  const handleLocalTelemetry = useCallback(
+    (data: {
+      z: number;
+      laneOffset: number;
+      speedKmh: number;
+      travelDir: -1 | 1;
+      earnings: number;
+      tripsCompleted: number;
+      points: number;
+      distanceM: number;
+      finishedRace?: boolean;
+      finishTimeSec?: number;
+    }) => {
+      mpClientRef.current?.sendTelemetry(data);
+    },
+    [],
+  );
+
+  const handleBlockPlayer = useCallback(
+    (target: { playerId: string; nickname: string; badge: string }) => {
+      setBlockedPlayers((prev) => {
+        if (prev.some((b) => b.playerId === target.playerId)) return prev;
+        const next: BlockedPlayerEntry[] = [
+          {
+            playerId: target.playerId,
+            nickname: target.nickname,
+            badge: target.badge,
+            blockedAt: new Date().toISOString(),
+          },
+          ...prev,
+        ];
+        saveBlockedPlayers(next);
+        mpClientRef.current?.setBlockedIds(next.map((b) => b.playerId));
+        return next;
+      });
+    },
+    [],
+  );
+
+  const handleUnblockPlayer = useCallback((playerId: string) => {
+    setBlockedPlayers((prev) => {
+      const next = prev.filter((b) => b.playerId !== playerId);
+      saveBlockedPlayers(next);
+      mpClientRef.current?.setBlockedIds(next.map((b) => b.playerId));
+      return next;
+    });
+  }, []);
+
+  const handleSubmitModerationReport = useCallback(
+    async (
+      target: { playerId: string; nickname: string; badge: string },
+      reason: ReportReasonId,
+      note: string,
+    ) => {
+      const client = ensureMpClient();
+      return client.submitReport({
+        targetId: target.playerId,
+        targetName: `${target.badge} ${target.nickname}`,
+        reporterName: `${currentProfile.badge} ${currentProfile.nickname}`,
+        reason,
+        note,
+      });
+    },
+    [currentProfile.badge, currentProfile.nickname, ensureMpClient],
+  );
+
+  const formatTimerMmSs = (sec: number) => {
+    const safe = Math.max(0, Math.floor(sec));
+    const m = Math.floor(safe / 60);
+    const s = safe % 60;
+    return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+  };
 
   const handleWatchRewardedAd = useCallback(async () => {
     const latestQuota = getRewardedAdQuotaStatus();
@@ -762,6 +1342,35 @@ export default function App() {
                 <span aria-hidden="true">🚕</span>
                 <span>التاكسي والمناطق</span>
               </button>
+
+              <button
+                type="button"
+                onClick={() => openChampionsChallenge('taxi_classic')}
+                className="px-3.5 sm:px-4 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 border-[1.5px] border-amber-200 text-slate-950 font-black text-xs sm:text-sm flex items-center gap-1.5 transition-all hover:scale-105 shadow-md"
+              >
+                <Trophy className="w-4 h-4 shrink-0" />
+                <span>تحدي الأبطال (ثنائي)</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setProfileModalOpen(true)}
+                className="px-3 sm:px-3.5 py-2 rounded-xl bg-[#0f141e]/95 hover:bg-[#192334] border-[1.5px] border-sky-400/55 text-white font-bold text-xs sm:text-sm flex items-center gap-1.5 transition-all hover:scale-105 shadow-md"
+                title="الاسم المستعار والشعار"
+              >
+                <span aria-hidden="true">{currentProfile.badge}</span>
+                <span className="max-w-[115px] truncate">{currentProfile.nickname}</span>
+                <UserPen className="w-3.5 h-3.5 text-sky-300 shrink-0" />
+              </button>
+
+              <button
+                type="button"
+                onClick={() => openModerationModal(null)}
+                className="px-3 py-2 rounded-xl bg-rose-950/90 hover:bg-rose-900 border-[1.5px] border-rose-400/50 text-rose-100 font-bold text-xs sm:text-sm flex items-center gap-1.5 transition-all hover:scale-105 shadow-md"
+              >
+                <ShieldAlert className="w-3.5 h-3.5 text-rose-300 shrink-0" />
+                <span>حظر وإبلاغ</span>
+              </button>
             </div>
 
             <div className="flex items-center gap-2 sm:gap-3 flex-wrap justify-end">
@@ -774,6 +1383,26 @@ export default function App() {
                 <span aria-hidden="true">💰</span>
                 <span>{formatEgp(progress.wallet)} ج.م</span>
               </div>
+
+              {(progress.challengeEarnings ?? 0) > 0 && (
+                <div className="px-3 py-1.5 sm:py-2 rounded-xl bg-amber-500/20 border-[1.5px] border-amber-400 text-amber-200 font-extrabold text-xs flex items-center gap-1.5 font-mono tabular-nums shadow-md">
+                  <Trophy className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                  <span>إيراد المسابقة: {formatEgp(progress.challengeEarnings ?? 0)} ج.م</span>
+                </div>
+              )}
+
+              {(progress.pendingChallengeDebts?.reduce((acc, d) => acc + d.remainingEgp, 0) ?? 0) > 0 && (
+                <div className="px-3 py-1.5 sm:py-2 rounded-xl bg-rose-950/90 border-[1.5px] border-rose-400 text-rose-200 font-extrabold text-xs flex items-center gap-1.5 font-mono tabular-nums shadow-md">
+                  <span aria-hidden="true">🏆</span>
+                  <span>
+                    مستحق للمسابقة: -
+                    {formatEgp(
+                      progress.pendingChallengeDebts?.reduce((acc, d) => acc + d.remainingEgp, 0) ?? 0,
+                    )}{' '}
+                    ج.م
+                  </span>
+                </div>
+              )}
 
               {(progress.pendingFines ?? 0) > 0 && (
                 <div className="px-3 py-1.5 sm:py-2 rounded-xl bg-rose-950/90 border-[1.5px] border-rose-400 text-rose-200 font-extrabold text-xs flex items-center gap-1.5 font-mono tabular-nums shadow-md">
@@ -936,6 +1565,9 @@ export default function App() {
             setGameState('TITLE_MENU');
           }}
           onStartRace={launchConfiguredRace}
+          onOpenChampionsChallenge={() => openChampionsChallenge('race')}
+          onOpenProfile={() => setProfileModalOpen(true)}
+          onOpenModeration={() => openModerationModal(null)}
         />
       )}
 
@@ -959,6 +1591,9 @@ export default function App() {
             setActiveTab('play');
             setGameState('TITLE_MENU');
           }}
+          onOpenChampionsChallenge={() => openChampionsChallenge('superhero')}
+          onOpenProfile={() => setProfileModalOpen(true)}
+          onOpenModeration={() => openModerationModal(null)}
         />
       )}
 
@@ -1285,17 +1920,41 @@ export default function App() {
               </div>
 
               <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-white/10">
-                <div className="flex items-center gap-2">
+                <div className="flex items-center gap-2 flex-wrap">
                   <button
                     type="button"
                     onClick={() => {
                       setRiderModalOpen(false);
                       setActiveTab('landmarks');
                     }}
-                    className="px-3.5 py-2 rounded-xl bg-white/5 hover:bg-white/10 text-sky-300 text-xs font-bold flex items-center gap-1.5"
+                    className="px-3 py-2 rounded-xl bg-white/5 hover:bg-white/10 text-sky-300 text-xs font-bold flex items-center gap-1.5"
                   >
                     <MapPin className="w-3.5 h-3.5" />
                     <span>خريطة المعالم</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => openChampionsChallenge('taxi_classic')}
+                    className="px-3 py-2 rounded-xl bg-amber-400/20 hover:bg-amber-400/30 border border-amber-400/50 text-amber-200 text-xs font-black flex items-center gap-1.5"
+                  >
+                    <Trophy className="w-3.5 h-3.5" />
+                    <span>تحدي الأبطال (ثنائي)</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setProfileModalOpen(true)}
+                    className="px-3 py-2 rounded-xl bg-white/5 hover:bg-white/10 border border-sky-400/40 text-white text-xs font-bold flex items-center gap-1"
+                  >
+                    <span>{currentProfile.badge}</span>
+                    <span className="max-w-[90px] truncate">{currentProfile.nickname}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => openModerationModal(null)}
+                    className="px-3 py-2 rounded-xl bg-rose-950/80 hover:bg-rose-900 border border-rose-400/40 text-rose-200 text-xs font-bold flex items-center gap-1"
+                  >
+                    <ShieldAlert className="w-3.5 h-3.5" />
+                    <span>حظر وإبلاغ</span>
                   </button>
                 </div>
 
@@ -1355,6 +2014,10 @@ export default function App() {
               onPayFine={handlePayFine}
               onGameOver={handleGameOver}
               onCycleCamera={handleCycleCamera}
+              championsRoom={mpRoom}
+              localPlayerId={localPlayerIdRef.current}
+              remoteTelemetryRef={remoteTelemetryRef}
+              onLocalTelemetry={handleLocalTelemetry}
             />
           </div>
 
@@ -1509,8 +2172,134 @@ export default function App() {
             </div>
           </div>
 
+          {/* Live 2-Player Champions Challenge Strip (Timer + Live Both Players' Revenue/Trips + Distance + Optional Mic & Moderation) */}
+          {mpRoom && mpRoom.status === 'playing' && gameState === 'PLAYING' && (() => {
+            const localP = mpRoom.players.find((p) => p.id === localPlayerIdRef.current) ?? null;
+            const oppP = mpRoom.players.find((p) => p.id !== localPlayerIdRef.current) ?? null;
+            const remoteTele = remoteTelemetryRef.current;
+            const liveOppEarnings = remoteTele ? Math.max(remoteTele.earnings, oppP?.earnings ?? 0) : (oppP?.earnings ?? 0);
+            const liveOppTrips = remoteTele ? Math.max(remoteTele.tripsCompleted, oppP?.tripsCompleted ?? 0) : (oppP?.tripsCompleted ?? 0);
+            const distDelta = remoteTele ? Math.round(remoteTele.distanceM - hud.distanceM) : 0;
+            const distLabel =
+              Math.abs(distDelta) < 8
+                ? 'بجانبك'
+                : distDelta > 0
+                  ? `أمامك ${distDelta}م`
+                  : `خلفك ${Math.abs(distDelta)}م`;
+            return (
+              <div
+                dir="rtl"
+                className="pointer-events-auto flex flex-wrap items-center justify-center gap-1.5 sm:gap-2 px-2.5 py-1.5 rounded-xl bg-[#070d19]/92 border border-amber-400/65 text-white text-[10px] sm:text-xs font-extrabold shadow-lg max-w-[97vw]"
+                style={{
+                  position: 'absolute',
+                  top: 'calc(max(10px, env(safe-area-inset-top)) + 26px)',
+                  left: '50%',
+                  transform: 'translateX(-50%)',
+                  zIndex: 31,
+                }}
+              >
+                <span className="px-2 py-0.5 rounded-lg bg-amber-400 text-slate-950 font-mono font-black tabular-nums">
+                  ⏱ {formatTimerMmSs(mpRoom.timeLeftSec)}
+                </span>
+                {localP && (
+                  <span className="flex items-center gap-1 px-2 py-0.5 rounded-lg bg-emerald-500/15 border border-emerald-400/40 text-emerald-200 font-mono tabular-nums whitespace-nowrap">
+                    <span>{localP.badge}</span>
+                    <span className="font-sans max-w-[75px] truncate">{localP.nickname}</span>
+                    <span className="text-emerald-300 font-black">إيراد: {formatEgp(Math.max(hud.earnings, localP.earnings))}ج</span>
+                    <span className="text-slate-300">({Math.max(hud.tripsCompleted, localP.tripsCompleted)})</span>
+                  </span>
+                )}
+                <span className="text-amber-300 font-black">VS</span>
+                {oppP && (
+                  <span className="flex items-center gap-1 px-2 py-0.5 rounded-lg bg-sky-500/15 border border-sky-400/40 text-sky-200 font-mono tabular-nums whitespace-nowrap">
+                    <span>{oppP.badge}</span>
+                    <span className="font-sans max-w-[75px] truncate">{oppP.nickname}</span>
+                    <span className="text-sky-300 font-black">إيراد: {formatEgp(liveOppEarnings)}ج</span>
+                    <span className="text-slate-300">({liveOppTrips})</span>
+                    <span className="text-amber-300 font-sans text-[10px]">· {distLabel}</span>
+                  </span>
+                )}
+                <span className="hidden md:inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-amber-400/15 border border-amber-400/40 text-amber-200 text-[10px] font-black">
+                  🏆 إيراد المسابقة: {formatEgp(mpRoom.wagerEgp)} ج.م
+                </span>
+                <button
+                  type="button"
+                  onClick={() => void mpClientRef.current?.toggleMicrophone()}
+                  disabled={mpVoiceState.micBusy}
+                  className={`px-2 py-0.5 rounded-lg flex items-center gap-1 text-[10px] font-black border ${
+                    mpVoiceState.micEnabled
+                      ? 'bg-emerald-500 text-slate-950 border-emerald-300'
+                      : 'bg-white/10 text-white border-white/20'
+                  }`}
+                  title="تشغيل/إيقاف الميكروفون (اختياري)"
+                >
+                  {mpVoiceState.micEnabled ? <Mic className="w-3 h-3" /> : <MicOff className="w-3 h-3" />}
+                  <span>{mpVoiceState.micEnabled ? 'المايك يعمل' : 'مايك'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => mpClientRef.current?.toggleSpeakerMute()}
+                  className={`p-1 rounded-lg border ${
+                    mpVoiceState.speakerMuted
+                      ? 'bg-rose-500/30 border-rose-400 text-rose-200'
+                      : 'bg-white/10 border-white/20 text-white'
+                  }`}
+                  aria-label="كتم أو تشغيل صوت المنافس"
+                >
+                  {mpVoiceState.speakerMuted ? <VolumeX className="w-3 h-3" /> : <Volume2 className="w-3 h-3" />}
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    openModerationModal(
+                      oppP ? { playerId: oppP.id, nickname: oppP.nickname, badge: oppP.badge } : null,
+                    )
+                  }
+                  className="px-2 py-0.5 rounded-lg bg-rose-950/90 border border-rose-400/50 text-rose-200 flex items-center gap-0.5 text-[10px] font-black"
+                >
+                  <ShieldAlert className="w-3 h-3" />
+                  <span>حظر/إبلاغ</span>
+                </button>
+              </div>
+            );
+          })()}
+
+          {/* Small Dedicated Corner Microphone Mute/Unmute Icon Button (Voice-only, zero chat/camera) */}
+          {mpRoom && mpRoom.status === 'playing' && gameState === 'PLAYING' && (
+            <button
+              type="button"
+              onClick={() => void mpClientRef.current?.toggleMicrophone()}
+              disabled={mpVoiceState.micBusy}
+              aria-label={mpVoiceState.micEnabled ? 'كتم الميكروفون' : 'فتح الميكروفون'}
+              title={mpVoiceState.micEnabled ? 'كتم الميكروفون' : 'فتح الميكروفون'}
+              className={`pointer-events-auto flex items-center justify-center w-11 h-11 rounded-full border-2 shadow-lg transition-transform active:scale-95 ${
+                mpVoiceState.micEnabled
+                  ? 'bg-emerald-500 border-emerald-200 text-slate-950 shadow-emerald-500/40'
+                  : 'bg-[#090f1d]/90 border-rose-400/70 text-rose-200 hover:bg-[#131d33]'
+              }`}
+              style={{
+                position: 'absolute',
+                top: 'calc(max(10px, env(safe-area-inset-top)) + 68px)',
+                left: 'max(12px, env(safe-area-inset-left))',
+                zIndex: 35,
+              }}
+            >
+              {mpVoiceState.micEnabled ? (
+                <Mic className="w-5 h-5" />
+              ) : (
+                <MicOff className="w-5 h-5" />
+              )}
+              {mpVoiceState.micEnabled && (
+                <span
+                  aria-hidden="true"
+                  className="absolute -top-0.5 -right-0.5 w-3 h-3 rounded-full bg-emerald-300 border border-slate-950 animate-pulse"
+                />
+              )}
+            </button>
+          )}
+
           {/* 3-Second Transparent Intro Hint Only (المنتزه - بحري · ملف دوران · لف وارجع) — Auto-unmounts after 3 seconds, zero background */}
-          {introHintVisible && gameState === 'PLAYING' && (
+          {introHintVisible && gameState === 'PLAYING' && !(mpRoom && mpRoom.status === 'playing') && (
             <div
               className="pointer-events-none flex items-center justify-center gap-2 text-[10px] font-bold text-white/95 whitespace-nowrap [text-shadow:0_1px_3px_rgba(0,0,0,0.92)]"
               style={{
@@ -1528,7 +2317,7 @@ export default function App() {
             </div>
           )}
 
-          {gameState === 'PAUSED' && (
+          {gameState === 'PAUSED' && !challengeResult && (
             <div className="absolute inset-0 bg-[#0B121C]/65 flex items-center justify-center p-4 z-40 overflow-y-auto">
                 <div className="w-full max-w-sm rounded-2xl bg-[#090B10] border-2 border-yellow-400 p-6 text-center space-y-4">
                   <div className="flex items-center justify-between gap-2">
@@ -1582,6 +2371,41 @@ export default function App() {
                   </div>
                   <div className="flex flex-col gap-2.5">
                     <SeaSoundButton fullWidth />
+                    {mpRoom && mpRoom.status === 'playing' && (
+                      <div className="grid grid-cols-2 gap-2">
+                        <button
+                          type="button"
+                          onClick={() => void mpClientRef.current?.toggleMicrophone()}
+                          disabled={mpVoiceState.micBusy}
+                          className={`py-2 px-3 rounded-xl font-bold text-xs flex items-center justify-center gap-1.5 border ${
+                            mpVoiceState.micEnabled
+                              ? 'bg-emerald-500 text-slate-950 border-emerald-300'
+                              : 'bg-white/10 text-white border-white/15'
+                          }`}
+                        >
+                          {mpVoiceState.micEnabled ? <Mic className="w-4 h-4" /> : <MicOff className="w-4 h-4" />}
+                          <span>{mpVoiceState.micEnabled ? 'المايك شغال' : 'تشغيل المايك'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => openModerationModal(null)}
+                          className="py-2 px-3 rounded-xl bg-rose-950/90 border border-rose-400/45 text-rose-200 font-bold text-xs flex items-center justify-center gap-1.5"
+                        >
+                          <ShieldAlert className="w-4 h-4" />
+                          <span>حظر وإبلاغ</span>
+                        </button>
+                      </div>
+                    )}
+                    {(!mpRoom || mpRoom.status !== 'playing') && (
+                      <button
+                        type="button"
+                        onClick={() => openModerationModal(null)}
+                        className="w-full py-2 rounded-xl bg-rose-950/75 hover:bg-rose-900 border border-rose-400/40 text-rose-200 font-bold text-xs flex items-center justify-center gap-1.5"
+                      >
+                        <ShieldAlert className="w-4 h-4" />
+                        <span>حظر وإبلاغ</span>
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() => setGameState('PLAYING')}
@@ -1589,23 +2413,42 @@ export default function App() {
                     >
                       استئناف اللعب
                     </button>
-                    <button
-                      type="button"
-                      onClick={launchDrive}
-                      className="w-full py-2.5 rounded-xl bg-white/10 text-white font-bold text-sm"
-                    >
-                      إعادة الجولة
-                    </button>
+                    {!(mpRoom && mpRoom.status === 'playing') && (
+                      <button
+                        type="button"
+                        onClick={launchDrive}
+                        className="w-full py-2.5 rounded-xl bg-white/10 text-white font-bold text-sm"
+                      >
+                        إعادة الجولة
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() => {
+                        if (mpRoom && mpRoom.status === 'playing') {
+                          const opp = mpRoom.players.find((p) => p.id !== localPlayerIdRef.current);
+                          if (opp && mpRoom.matchId) {
+                            settleLocalLossRef.current({
+                              matchId: mpRoom.matchId,
+                              creditorId: opp.id,
+                              creditorName: opp.nickname,
+                              creditorBadge: opp.badge,
+                              amount: mpRoom.wagerEgp || 200,
+                              reason: 'انسحاب من تحدي الأبطال',
+                            });
+                          }
+                        }
+                        if (mpRoom) {
+                          mpClientRef.current?.leaveRoom();
+                          setChallengeResult(null);
+                        }
                         setActiveTab('play');
                         setGameState('TITLE_MENU');
                       }}
                       className="w-full py-2.5 rounded-xl bg-white/5 hover:bg-white/10 text-slate-200 hover:text-white text-sm font-bold flex items-center justify-center gap-1.5"
                     >
                       <ArrowRight className="w-4 h-4 text-amber-400" />
-                      <span>القائمة الرئيسية</span>
+                      <span>{mpRoom ? 'انسحاب ومغادرة التحدي (-٢٠٠ ج.م)' : 'القائمة الرئيسية'}</span>
                     </button>
                   </div>
                 </div>
@@ -1797,8 +2640,224 @@ export default function App() {
                 </div>
               </div>
             )}
+
+            {/* 2-Player Champions Challenge Result & 200 EGP Wager Settlement Overlay */}
+            {challengeResult && (() => {
+              const {
+                room,
+                wagerEgp,
+                localDeltaEgp,
+                paidNowEgp,
+                remainingDeferredEgp,
+                receivedPayoutEgp,
+              } = challengeResult;
+              const isWin = !room.isDraw && room.winnerId === localPlayerIdRef.current;
+              const oppP = room.players.find((p) => p.id !== localPlayerIdRef.current) ?? null;
+              const pendingWinnerAmount = isWin
+                ? Math.max(0, wagerEgp - receivedPayoutEgp)
+                : 0;
+              return (
+                <div
+                  dir="rtl"
+                  className="absolute inset-0 bg-black/92 flex items-center justify-center p-3 sm:p-5 z-50 overflow-y-auto"
+                >
+                  <div className="w-full max-w-md rounded-2xl bg-[#090f1d] border-2 border-amber-400 p-5 sm:p-6 space-y-4 shadow-2xl my-auto">
+                    <div className="text-center space-y-1.5">
+                      <div className="text-4xl" aria-hidden="true">
+                        {room.isDraw ? '🤝' : isWin ? '🏆' : '🔥'}
+                      </div>
+                      <h2 className="text-2xl font-black text-amber-300">
+                        {room.isDraw
+                          ? 'تعادل في تحدي الأبطال!'
+                          : room.forfeited && isWin
+                            ? 'انسحب المنافس — أُغلقت المسابقة وفزت!'
+                            : isWin
+                              ? 'مبروك! فزت بتحدي الأبطال!'
+                              : 'انتهى تحدي الأبطال!'}
+                      </h2>
+                      {room.finishReason && (
+                        <p className="text-xs font-bold text-slate-300">{room.finishReason}</p>
+                      )}
+                      <div
+                        className={`inline-block px-3.5 py-2 rounded-xl font-bold text-xs sm:text-sm border ${
+                          localDeltaEgp > 0
+                            ? 'bg-emerald-500/20 border-emerald-400 text-emerald-200'
+                            : localDeltaEgp < 0
+                              ? 'bg-rose-500/20 border-rose-400 text-rose-200'
+                              : 'bg-slate-800 border-white/15 text-slate-200'
+                        }`}
+                      >
+                        {localDeltaEgp > 0 ? (
+                          <div className="space-y-0.5">
+                            <div className="font-mono font-black text-sm">
+                              🏆 إيراد المسابقة: +{formatEgp(receivedPayoutEgp)} / {formatEgp(wagerEgp)} ج.م
+                            </div>
+                            {pendingWinnerAmount > 0 ? (
+                              <div className="text-[11px] text-amber-200 font-bold">
+                                متبقي {formatEgp(pendingWinnerAmount)} ج.م — يُخصم تلقائياً من أول إيراد للمنافس ويُحوّل لك مباشرة!
+                              </div>
+                            ) : (
+                              <div className="text-[11px] text-emerald-300 font-bold">
+                                تم تحويل كامل إيراد المسابقة إلى رصيدك بنجاح!
+                              </div>
+                            )}
+                          </div>
+                        ) : localDeltaEgp < 0 ? (
+                          <div className="space-y-0.5">
+                            <div className="font-mono font-black text-sm">
+                              -{formatEgp(wagerEgp)} ج.م لصالح الفائز
+                            </div>
+                            {remainingDeferredEgp > 0 ? (
+                              <div className="text-[11px] text-amber-200 font-bold">
+                                خُصم {formatEgp(paidNowEgp)} ج.م الآن · والمتبقي {formatEgp(remainingDeferredEgp)} ج.م يُخصم مباشرة من أول إيراد ويذهب للفائز
+                              </div>
+                            ) : (
+                              <div className="text-[11px] text-rose-200 font-bold">
+                                تم خصم {formatEgp(wagerEgp)} ج.م وتحويلها مباشرة للفائز
+                              </div>
+                            )}
+                          </div>
+                        ) : (
+                          'تعادل — لم يتم خصم أي رصيد'
+                        )}
+                      </div>
+                      <div className="text-xs font-mono font-black text-amber-300">
+                        إجمالي إيراد المسابقة بحسابك: {formatEgp(progress.challengeEarnings ?? 0)} ج.م
+                      </div>
+                    </div>
+
+                    <div className="space-y-2">
+                      {room.players.map((p) => {
+                        const isWinnerRow = !room.isDraw && room.winnerId === p.id;
+                        const isMe = p.id === localPlayerIdRef.current;
+                        return (
+                          <div
+                            key={p.id}
+                            className={`p-3 rounded-xl border flex items-center justify-between gap-2 ${
+                              isWinnerRow
+                                ? 'bg-amber-400/15 border-amber-400'
+                                : 'bg-[#0f172a] border-white/10'
+                            }`}
+                          >
+                            <div className="flex items-center gap-2 min-w-0">
+                              <span className="text-xl">{p.badge}</span>
+                              <div className="min-w-0">
+                                <div className="text-sm font-black text-white truncate">
+                                  {p.nickname} {isMe ? '(أنت)' : ''} {isWinnerRow ? '👑' : ''}
+                                </div>
+                                <div className="text-[11px] text-slate-400 font-bold">
+                                  {p.tripsCompleted} توصيلة · {p.points} نقطة
+                                </div>
+                              </div>
+                            </div>
+                            <div className="text-right font-mono font-black text-sm text-emerald-300 tabular-nums shrink-0">
+                              إيراد: {formatEgp(p.earnings)} ج.م
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2.5 pt-1">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          mpClientRef.current?.requestRematch();
+                          setChallengeResult(null);
+                          if (room.players.length < 2) {
+                            setChampionsModalOpen(true);
+                            setGameState('TITLE_MENU');
+                          }
+                        }}
+                        className="py-3 px-3 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-black text-sm flex items-center justify-center gap-1.5"
+                      >
+                        <RotateCcw className="w-4 h-4" />
+                        <span>تحدي جديد</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          openModerationModal(
+                            oppP ? { playerId: oppP.id, nickname: oppP.nickname, badge: oppP.badge } : null,
+                          )
+                        }
+                        className="py-3 px-3 rounded-xl bg-rose-950 hover:bg-rose-900 border border-rose-400/50 text-rose-100 font-black text-sm flex items-center justify-center gap-1.5"
+                      >
+                        <ShieldAlert className="w-4 h-4" />
+                        <span>حظر وإبلاغ</span>
+                      </button>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        mpClientRef.current?.leaveRoom();
+                        setChallengeResult(null);
+                        setActiveTab('play');
+                        setGameState('TITLE_MENU');
+                      }}
+                      className="w-full py-2.5 rounded-xl bg-white/10 hover:bg-white/15 text-white font-bold text-sm"
+                    >
+                      مغادرة الغرفة والعودة للرئيسية
+                    </button>
+                  </div>
+                </div>
+              );
+            })()}
         </main>
       )}
+
+      {/* Global Live Competition Payout / Deferred Deduction Banner */}
+      {wagerBannerMsg && (
+        <div
+          dir="rtl"
+          className="fixed bottom-4 left-1/2 -translate-x-1/2 z-[80] max-w-[92vw] px-4 py-2.5 rounded-2xl bg-[#09111f]/95 border-2 border-amber-400 text-amber-200 font-black text-xs sm:text-sm text-center shadow-2xl"
+        >
+          {wagerBannerMsg}
+        </div>
+      )}
+
+      {/* Global Champions Challenge (2-Player), Player Profile, and Block & Report Modals */}
+      <ChampionsChallengeModal
+        open={championsModalOpen}
+        defaultMode={championsDefaultMode}
+        profile={currentProfile}
+        localPlayerId={localPlayerIdRef.current}
+        connectionStatus={mpConnectionStatus}
+        room={mpRoom}
+        voiceState={mpVoiceState}
+        errorMsg={mpError}
+        onCreateRoom={handleCreateChampionsRoom}
+        onJoinRoom={handleJoinChampionsRoom}
+        onUpdateDuration={(sec) => mpClientRef.current?.updateDuration(sec)}
+        onStartMatch={() => mpClientRef.current?.startMatch()}
+        onLeaveRoom={() => {
+          mpClientRef.current?.leaveRoom();
+          setChallengeResult(null);
+          setMpError(null);
+        }}
+        onToggleMic={() => void mpClientRef.current?.toggleMicrophone()}
+        onToggleSpeaker={() => mpClientRef.current?.toggleSpeakerMute()}
+        onOpenProfile={() => setProfileModalOpen(true)}
+        onOpenModeration={(target) => openModerationModal(target)}
+        onClose={() => setChampionsModalOpen(false)}
+      />
+
+      <PlayerProfileModal
+        open={profileModalOpen}
+        profile={currentProfile}
+        onSave={handleSaveProfile}
+        onClose={() => setProfileModalOpen(false)}
+      />
+
+      <PlayerModerationModal
+        open={moderationModalOpen}
+        target={moderationTarget}
+        blockedPlayers={blockedPlayers}
+        onBlockPlayer={handleBlockPlayer}
+        onUnblockPlayer={handleUnblockPlayer}
+        onSubmitReport={handleSubmitModerationReport}
+        onClose={() => setModerationModalOpen(false)}
+      />
     </div>
   );
 }

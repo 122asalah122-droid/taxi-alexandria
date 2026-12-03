@@ -82,6 +82,8 @@ import {
   PlayerProgress,
   PlayerVehicleKind,
   RaceConfig,
+  ChampionsRemoteTelemetry,
+  ChampionsRoomState,
   RiderStyle,
   RunSummary,
   StuntType,
@@ -105,6 +107,21 @@ interface GameScene3DProps {
   onInstantEarn?: (amount: number, tripCompleted?: boolean) => void;
   onSpendMoney?: (amount: number) => void;
   onPayFine?: (amount: number) => void;
+  championsRoom?: ChampionsRoomState | null;
+  localPlayerId?: string;
+  remoteTelemetryRef?: React.MutableRefObject<ChampionsRemoteTelemetry | null>;
+  onLocalTelemetry?: (data: {
+    z: number;
+    laneOffset: number;
+    speedKmh: number;
+    travelDir: -1 | 1;
+    earnings: number;
+    tripsCompleted: number;
+    points: number;
+    distanceM: number;
+    finishedRace?: boolean;
+    finishTimeSec?: number;
+  }) => void;
 }
 
 type TrafficKind =
@@ -230,6 +247,10 @@ export const GameScene3D: React.FC<GameScene3DProps> = ({
   onInstantEarn,
   onSpendMoney,
   onPayFine,
+  championsRoom,
+  localPlayerId,
+  remoteTelemetryRef,
+  onLocalTelemetry,
 }) => {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const windOverlayRef = useRef<HTMLDivElement | null>(null);
@@ -364,6 +385,18 @@ export const GameScene3D: React.FC<GameScene3DProps> = ({
 
   const onPayFineRef = useRef(onPayFine);
   onPayFineRef.current = onPayFine;
+
+  const championsRoomRef = useRef(championsRoom ?? null);
+  championsRoomRef.current = championsRoom ?? null;
+
+  const localPlayerIdRef = useRef(localPlayerId ?? '');
+  localPlayerIdRef.current = localPlayerId ?? '';
+
+  const remoteTelemetryPropRef = useRef(remoteTelemetryRef);
+  remoteTelemetryPropRef.current = remoteTelemetryRef;
+
+  const onLocalTelemetryRef = useRef(onLocalTelemetry);
+  onLocalTelemetryRef.current = onLocalTelemetry;
 
   const walletRef = useRef(progress.wallet);
   walletRef.current = progress.wallet;
@@ -3464,8 +3497,99 @@ export const GameScene3D: React.FC<GameScene3DProps> = ({
       scene.add(redLightPoliceRig.group);
     }
 
+    // Pooled 3D opponent rig for 2-player online "تحدي الأبطال" (zero allocation in solo runs)
+    const activeOnlineRoom = championsRoomRef.current;
+    const isLocalOnlineHost = Boolean(
+      activeOnlineRoom && activeOnlineRoom.hostId === localPlayerIdRef.current,
+    );
+    const localOnlineStartLane = activeOnlineRoom
+      ? isLocalOnlineHost
+        ? FORWARD_LANE_XS[1]
+        : FORWARD_LANE_XS[2]
+      : FORWARD_LANE_XS[1];
+    const localOnlineStartZ = activeOnlineRoom ? (isLocalOnlineHost ? 8 : 3) : 8;
+    const oppOnlineStartLane = isLocalOnlineHost ? FORWARD_LANE_XS[2] : FORWARD_LANE_XS[1];
+    const oppOnlineStartZ = isLocalOnlineHost ? 3 : 8;
+
+    const remoteOpponentRig: VehicleRig | null = activeOnlineRoom
+      ? modelFactory.buildTrafficVehicle(
+          activeOnlineRoom.mode === 'taxi_classic' ? 'taxi' : 'motorcycle',
+          activeOnlineRoom.mode === 'taxi_classic' ? 0xf59e0b : 0x38bdf8,
+        )
+      : null;
+    let remoteTagCanvas: HTMLCanvasElement | null = null;
+    let remoteTagTex: THREE.CanvasTexture | null = null;
+    let remoteTagMat: THREE.SpriteMaterial | null = null;
+    let remoteTagLastText = '';
+    const remoteSmooth = {
+      initialized: false,
+      z: oppOnlineStartZ,
+      laneOffset: oppOnlineStartLane,
+      travelDir: -1 as -1 | 1,
+      wheelSpin: 0,
+      telemetryAccum: 0.09,
+    };
+    const redrawRemoteTag = (label: string, earningsText?: string) => {
+      const fullKey = `${label}|${earningsText ?? ''}`;
+      if (!remoteTagCanvas || !remoteTagTex || fullKey === remoteTagLastText) return;
+      remoteTagLastText = fullKey;
+      const ctx = remoteTagCanvas.getContext('2d');
+      if (!ctx) return;
+      ctx.clearRect(0, 0, remoteTagCanvas.width, remoteTagCanvas.height);
+      ctx.fillStyle = 'rgba(2, 6, 23, 0.88)';
+      ctx.beginPath();
+      ctx.roundRect(4, 4, remoteTagCanvas.width - 8, remoteTagCanvas.height - 8, 12);
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(251, 191, 36, 0.95)';
+      ctx.lineWidth = 2.5;
+      ctx.stroke();
+      ctx.fillStyle = '#fef3c7';
+      ctx.font = 'bold 18px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(label.slice(0, 20), remoteTagCanvas.width / 2, 21);
+      if (earningsText) {
+        ctx.fillStyle = '#6ee7b7';
+        ctx.font = 'bold 16px sans-serif';
+        ctx.fillText(earningsText, remoteTagCanvas.width / 2, 44);
+      }
+      remoteTagTex.needsUpdate = true;
+    };
+    if (remoteOpponentRig && activeOnlineRoom) {
+      remoteTagCanvas = document.createElement('canvas');
+      remoteTagCanvas.width = 256;
+      remoteTagCanvas.height = 64;
+      remoteTagTex = new THREE.CanvasTexture(remoteTagCanvas);
+      remoteTagTex.colorSpace = THREE.SRGBColorSpace;
+      remoteTagMat = new THREE.SpriteMaterial({
+        map: remoteTagTex,
+        transparent: true,
+        depthTest: false,
+      });
+      const tagSprite = new THREE.Sprite(remoteTagMat);
+      tagSprite.position.set(0, activeOnlineRoom.mode === 'taxi_classic' ? 2.75 : 2.45, 0);
+      tagSprite.scale.set(3.8, 0.95, 1);
+      remoteOpponentRig.group.add(tagSprite);
+      const initOpp = activeOnlineRoom.players.find((p) => p.id !== localPlayerIdRef.current);
+      if (initOpp) {
+        redrawRemoteTag(`${initOpp.badge} ${initOpp.nickname}`, `إيراد: ${formatEgp(initOpp.earnings)} ج.م`);
+      }
+      remoteOpponentRig.group.position.set(
+        getRoadCenterX(oppOnlineStartZ) + oppOnlineStartLane,
+        getRoadHeightAt(oppOnlineStartZ),
+        oppOnlineStartZ,
+      );
+      remoteOpponentRig.group.rotation.set(0, getRoadYawAt(oppOnlineStartZ), 0, 'YXZ');
+      remoteOpponentRig.group.visible = activeOnlineRoom.status === 'playing';
+      scene.add(remoteOpponentRig.group);
+    }
+
     if (playerRig) {
-      playerRig.group.position.set(getRoadCenterX(0) + FORWARD_LANE_XS[1], 0, 0);
+      playerRig.group.position.set(
+        getRoadCenterX(localOnlineStartZ) + localOnlineStartLane,
+        getRoadHeightAt(localOnlineStartZ),
+        localOnlineStartZ,
+      );
       scene.add(playerRig.group);
     } else if (isCheckpointMode && officerRig && officerPovRig && policeChaseRig) {
       scene.add(camera);
@@ -3806,9 +3930,9 @@ export const GameScene3D: React.FC<GameScene3DProps> = ({
 
     let nextEntityId = 1;
     const sim = {
-      laneOffset: FORWARD_LANE_XS[1],
+      laneOffset: localOnlineStartLane,
       latVel: 0,
-      z: isCheckpointMode ? -260 : 8,
+      z: isCheckpointMode ? -260 : localOnlineStartZ,
       travelDir: -1 as -1 | 1,
       headingOffset: 0,
       tilt: 0,
@@ -4283,6 +4407,20 @@ export const GameScene3D: React.FC<GameScene3DProps> = ({
         isRaceMode && activeTrack
           ? Math.round(Math.min(1, rawDistM / raceFinishM) * activeTrack.distanceKm * 1000)
           : rawDistM;
+      if (championsRoomRef.current?.status === 'playing' && onLocalTelemetryRef.current) {
+        onLocalTelemetryRef.current({
+          z: sim.z,
+          laneOffset: sim.laneOffset,
+          speedKmh: Math.round(Math.abs(sim.speedKmh)),
+          travelDir: sim.travelDir,
+          earnings: sim.earnings,
+          tripsCompleted: sim.tripsCompleted,
+          points: sim.points,
+          distanceM: reportDistM,
+          finishedRace: Boolean(isRaceMode && sim.reachedMandara),
+          finishTimeSec: isRaceMode && sim.reachedMandara ? Number(sim.raceTimeSec.toFixed(2)) : undefined,
+        });
+      }
       onGameOverRef.current({
         points: sim.points,
         earnings: sim.earnings,
@@ -7284,6 +7422,91 @@ export const GameScene3D: React.FC<GameScene3DProps> = ({
       // Animate custom Alexandria district landmarks (Abu Qir elevated trains, Victoria tram, Anfoushi boats & lighthouse)
       districtEnv?.update(dt, elapsed, sim.z);
 
+      // Pooled 2-player Champions Challenge opponent interpolation + throttled telemetry (~12 Hz)
+      const activeRoomNow = championsRoomRef.current;
+      if (activeRoomNow?.status === 'playing') {
+        if (remoteOpponentRig) {
+          const oppPlayer = activeRoomNow.players.find((p) => p.id !== localPlayerIdRef.current);
+          const remoteTele = remoteTelemetryPropRef.current?.current ?? null;
+          const liveOppEarnings = remoteTele ? remoteTele.earnings : (oppPlayer?.earnings ?? 0);
+          if (oppPlayer) {
+            redrawRemoteTag(
+              `${oppPlayer.badge} ${oppPlayer.nickname}`,
+              `إيراد: ${formatEgp(liveOppEarnings)} ج.م · ${remoteTele ? remoteTele.tripsCompleted : oppPlayer.tripsCompleted} مشوار`,
+            );
+          }
+          const isFresh = Boolean(remoteTele && Date.now() - remoteTele.updatedAt < 8000);
+          if (remoteTele && isFresh) {
+            if (!remoteSmooth.initialized) {
+              remoteSmooth.z = remoteTele.z;
+              remoteSmooth.laneOffset = remoteTele.laneOffset;
+              remoteSmooth.travelDir = remoteTele.travelDir;
+              remoteSmooth.initialized = true;
+            } else {
+              const zGap = Math.abs(remoteTele.z - remoteSmooth.z);
+              if (zGap > 240) {
+                remoteSmooth.z = remoteTele.z;
+                remoteSmooth.laneOffset = remoteTele.laneOffset;
+              } else {
+                remoteSmooth.z = THREE.MathUtils.damp(remoteSmooth.z, remoteTele.z, 11, dt);
+                remoteSmooth.laneOffset = THREE.MathUtils.damp(
+                  remoteSmooth.laneOffset,
+                  remoteTele.laneOffset,
+                  12,
+                  dt,
+                );
+              }
+              remoteSmooth.travelDir = remoteTele.travelDir;
+            }
+            const oppRoadX = getRoadCenterX(remoteSmooth.z);
+            const oppRoadY = getRoadHeightAt(remoteSmooth.z);
+            const oppYaw = getRoadYawAt(remoteSmooth.z) + (remoteSmooth.travelDir === 1 ? Math.PI : 0);
+            const oppPitch = getRoadPitchAt(remoteSmooth.z) * (remoteSmooth.travelDir === -1 ? 1 : -1);
+            remoteOpponentRig.group.visible = Math.abs(remoteSmooth.z - sim.z) < 650;
+            remoteOpponentRig.group.position.set(
+              oppRoadX + remoteSmooth.laneOffset,
+              oppRoadY,
+              remoteSmooth.z,
+            );
+            remoteOpponentRig.group.rotation.set(oppPitch, oppYaw, 0, 'YXZ');
+            remoteOpponentRig.animate?.(elapsed, remoteTele.speedKmh / 3.6);
+          } else {
+            // Keep opponent visibly positioned on starting grid right beside/ahead until first packet arrives
+            const oppRoadX = getRoadCenterX(remoteSmooth.z);
+            const oppRoadY = getRoadHeightAt(remoteSmooth.z);
+            remoteOpponentRig.group.visible = Math.abs(remoteSmooth.z - sim.z) < 650;
+            remoteOpponentRig.group.position.set(
+              oppRoadX + remoteSmooth.laneOffset,
+              oppRoadY,
+              remoteSmooth.z,
+            );
+            remoteOpponentRig.group.rotation.set(0, getRoadYawAt(remoteSmooth.z), 0, 'YXZ');
+          }
+        }
+
+        remoteSmooth.telemetryAccum += dt;
+        if (remoteSmooth.telemetryAccum >= 0.083) {
+          remoteSmooth.telemetryAccum = 0;
+          const rawDistMNow = Math.max(0, Math.round(-sim.z));
+          const reportDistNow =
+            isRaceMode && activeTrack
+              ? Math.round(Math.min(1, rawDistMNow / raceFinishM) * activeTrack.distanceKm * 1000)
+              : rawDistMNow;
+          onLocalTelemetryRef.current?.({
+            z: sim.z,
+            laneOffset: sim.laneOffset,
+            speedKmh: Math.round(Math.abs(sim.speedKmh)),
+            travelDir: sim.travelDir,
+            earnings: sim.earnings,
+            tripsCompleted: sim.tripsCompleted,
+            points: sim.points,
+            distanceM: reportDistNow,
+          });
+        }
+      } else if (remoteOpponentRig) {
+        remoteOpponentRig.group.visible = false;
+      }
+
       sim.hudAccum += dt;
       if (sim.hudAccum >= perf.hudUpdateIntervalSec) {
         sim.hudAccum = 0;
@@ -7607,6 +7830,8 @@ export const GameScene3D: React.FC<GameScene3DProps> = ({
       facadeTextures.forEach((t) => t.dispose());
       windowGlowTextures.forEach((t) => t.dispose());
       extraTexturesToDispose.forEach((t) => t.dispose());
+      remoteTagTex?.dispose();
+      remoteTagMat?.dispose();
       setTextureResolutionScale(1);
       renderer.dispose();
       if (container.contains(renderer.domElement)) {

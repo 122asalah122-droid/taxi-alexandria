@@ -17,10 +17,13 @@ import {
   Paintbrush,
   Play,
   RotateCcw,
+  ShieldAlert,
   Sparkles,
   Sun,
   Sunset,
   TrendingUp,
+  Trophy,
+  UserPen,
   Volume2,
   Wrench,
   Zap,
@@ -92,6 +95,9 @@ interface MotoGarageScreenProps {
   onBuyUpgrade: (key: keyof UpgradeLevels, cost: number) => void;
   onLaunchCorniche: (tuning: MotoTuningConfig) => void;
   onBackToMenu: () => void;
+  onOpenChampionsChallenge?: () => void;
+  onOpenProfile?: () => void;
+  onOpenModeration?: () => void;
 }
 
 const GARAGE_TABS: { id: GarageTab; label: string; Icon: React.FC<{ className?: string }> }[] = [
@@ -118,6 +124,9 @@ export const MotoGarageScreen: React.FC<MotoGarageScreenProps> = ({
   onBuyUpgrade,
   onLaunchCorniche,
   onBackToMenu,
+  onOpenChampionsChallenge,
+  onOpenProfile,
+  onOpenModeration,
 }) => {
   const savedTuning: MotoTuningConfig = progress.motoTuning ?? DEFAULT_MOTO_TUNING;
   const ownedParts = progress.ownedMotoParts ?? DEFAULT_OWNED_MOTO_PARTS;
@@ -1071,6 +1080,41 @@ export const MotoGarageScreen: React.FC<MotoGarageScreenProps> = ({
                       ? `الحد (${rewardQuota.claimsUsed}/${rewardQuota.maxDailyUses})`
                       : `+${formatEgp(ADMOB_CONFIG.rewardAmount)} ج.م (${rewardQuota.remainingDailyUses}/${rewardQuota.maxDailyUses})`}
               </span>
+            </button>
+          )}
+          {onOpenChampionsChallenge && (
+            <button
+              type="button"
+              onClick={onOpenChampionsChallenge}
+              className="min-h-[44px] px-3 rounded-xl bg-amber-400 hover:bg-amber-300 border border-amber-200 text-slate-950 font-black text-xs flex items-center gap-1.5 whitespace-nowrap shrink-0 shadow-md"
+            >
+              <Trophy className="w-4 h-4 shrink-0" />
+              <span>تحدي الأبطال (ثنائي)</span>
+            </button>
+          )}
+
+          {onOpenProfile && (
+            <button
+              type="button"
+              onClick={onOpenProfile}
+              className="min-h-[44px] px-3 rounded-xl bg-[#0B111E]/95 hover:bg-[#162136] border border-sky-400/40 text-white font-black text-xs flex items-center gap-1.5 whitespace-nowrap shrink-0"
+              title="الاسم المستعار والشعار"
+            >
+              <span className="text-sm leading-none">{progress.playerProfile?.badge || '🚕'}</span>
+              <span className="max-w-[110px] truncate">{progress.playerProfile?.nickname || 'بطل إسكندرية'}</span>
+              <UserPen className="w-3.5 h-3.5 text-sky-300 shrink-0" />
+            </button>
+          )}
+
+          {onOpenModeration && (
+            <button
+              type="button"
+              onClick={onOpenModeration}
+              className="min-h-[44px] px-2.5 rounded-xl bg-rose-950/90 hover:bg-rose-900 border border-rose-400/45 text-rose-100 font-black text-xs flex items-center gap-1 whitespace-nowrap shrink-0"
+              title="حظر وإبلاغ"
+            >
+              <ShieldAlert className="w-3.5 h-3.5 text-rose-300 shrink-0" />
+              <span>حظر وإبلاغ</span>
             </button>
           )}
         </div>

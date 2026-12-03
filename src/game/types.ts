@@ -361,6 +361,11 @@ export interface MotoTuningConfig {
   hornSound: HornSoundProfile;
 }
 
+export interface PlayerProfile {
+  nickname: string;
+  badge: string;
+}
+
 export interface PlayerProgress {
   wallet: number;
   pendingFines?: number;
@@ -382,4 +387,101 @@ export interface PlayerProgress {
   motoTuning?: MotoTuningConfig;
   ownedMotoParts?: string[];
   adsRemoved?: boolean;
+  playerProfile?: PlayerProfile;
+  challengeEarnings?: number;
+  pendingChallengeDebts?: PendingChallengeDebt[];
 }
+
+export interface PendingChallengeDebt {
+  matchId: string;
+  creditorId: string;
+  creditorName: string;
+  creditorBadge: string;
+  remainingEgp: number;
+  totalWagerEgp: number;
+  createdAt: string;
+}
+
+export interface ChallengePayoutEvent {
+  id: string;
+  matchId: string;
+  fromPlayerId: string;
+  fromPlayerName: string;
+  fromPlayerBadge: string;
+  amount: number;
+  remainingAfter: number;
+  reason: string;
+  createdAt: string;
+}
+
+export type ChampionsMode = 'taxi_classic' | 'superhero' | 'race';
+export type ChampionsRoomStatus = 'lobby' | 'playing' | 'finished';
+
+export interface ChampionsPlayerInfo {
+  id: string;
+  nickname: string;
+  badge: string;
+  vehicleKind: string;
+  isHost: boolean;
+  ready: boolean;
+  connected: boolean;
+  micEnabled: boolean;
+  earnings: number;
+  tripsCompleted: number;
+  points: number;
+  distanceM: number;
+  finishedRace: boolean;
+  finishTimeSec: number | null;
+}
+
+export interface ChampionsRoomState {
+  code: string;
+  mode: ChampionsMode;
+  districtId: AlexDistrictId;
+  raceTrackId: RaceTrackId;
+  durationSec: number;
+  wagerEgp: number;
+  maxPlayers: 2;
+  status: ChampionsRoomStatus;
+  hostId: string;
+  matchId: string | null;
+  startedAt: number | null;
+  endsAt: number | null;
+  timeLeftSec: number;
+  winnerId: string | null;
+  loserId: string | null;
+  forfeited: boolean;
+  isDraw: boolean;
+  finishReason: string | null;
+  players: ChampionsPlayerInfo[];
+}
+
+export interface ChampionsRemoteTelemetry {
+  playerId: string;
+  nickname: string;
+  badge: string;
+  vehicleKind: string;
+  z: number;
+  laneOffset: number;
+  speedKmh: number;
+  travelDir: -1 | 1;
+  earnings: number;
+  tripsCompleted: number;
+  points: number;
+  distanceM: number;
+  updatedAt: number;
+}
+
+export type ReportReasonId =
+  | 'voice_abuse'
+  | 'cheating'
+  | 'harassment'
+  | 'inappropriate_name';
+
+export interface BlockedPlayerEntry {
+  playerId: string;
+  nickname: string;
+  badge: string;
+  blockedAt: string;
+}
+
