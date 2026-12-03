@@ -2145,7 +2145,7 @@ export class ChampionsMultiplayerClient {
         : '';
 
     if (rawName === 'NotAllowedError' || rawName === 'PermissionDeniedError') {
-      return `تعذر تشغيل الميكروفون (${rawName}): فعّل إذن الميكروفون للعبة من إعدادات التطبيق على أندرويد ثم اضغط إعادة المحاولة.`;
+      return `تعذر فتح الميكروفون (${rawName}): إذن الميكروفون غير متاح في هذه الحزمة — يمكنك إكمال التحدي واللعب بشكل طبيعي بدونه.`;
     }
     if (rawName === 'NotFoundError' || rawName === 'DevicesNotFoundError') {
       return `تعذر تشغيل الميكروفون (${rawName}): لم يتم العثور على ميكروفون متاح في الجهاز.`;
@@ -2154,7 +2154,7 @@ export class ChampionsMultiplayerClient {
       return `تعذر تشغيل الميكروفون (${rawName}): الميكروفون مستخدم حالياً في تطبيق آخر.`;
     }
     if (rawName === 'SecurityError' || rawName === 'MediaDevicesUnavailable') {
-      return `تعذر تشغيل الميكروفون (${rawName}): تأكد من منح صلاحية تسجيل الصوت (RECORD_AUDIO) في إعدادات التطبيق على أندرويد.`;
+      return `تعذر تشغيل الميكروفون (${rawName}): حزمة التطبيق الحالية لا تدعم تشغيل الميكروفون — يمكنك اللعب بدونه بشكل طبيعي.`;
     }
     if (rawName === 'OverconstrainedError') {
       return `تعذر تشغيل الميكروفون (${rawName}): إعدادات الصوت غير مدعومة على هذا الجهاز.`;
