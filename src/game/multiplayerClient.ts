@@ -87,6 +87,112 @@ function generateLocalFourDigitCode(): string {
   return String(Math.floor(1000 + Math.random() * 9000));
 }
 
+interface NativeAndroidMicBridge {
+  requestMicrophonePermission?: () => void;
+  requestAudioPermission?: () => void;
+  requestMicPermission?: () => void;
+  openAppSettings?: () => void;
+}
+
+interface LegacyNavigator extends Navigator {
+  getUserMedia?: (
+    constraints: MediaStreamConstraints,
+    success: (stream: MediaStream) => void,
+    error: (err: unknown) => void,
+  ) => void;
+  webkitGetUserMedia?: (
+    constraints: MediaStreamConstraints,
+    success: (stream: MediaStream) => void,
+    error: (err: unknown) => void,
+  ) => void;
+}
+
+/**
+ * Triggers Android microphone permission & audio capture synchronously inside an onClick touch gesture.
+ * Supports standard Android WebView/TWA `navigator.mediaDevices.getUserMedia({ audio: true })`,
+ * legacy Android WebView `webkitGetUserMedia`, and optional native Android APK JS bridges.
+ */
+export function requestAndroidMicrophoneStream(): {
+  streamPromise?: Promise<MediaStream>;
+  syncError?: unknown;
+} {
+  try {
+    const win = window as unknown as {
+      Android?: NativeAndroidMicBridge;
+      AndroidBridge?: NativeAndroidMicBridge;
+      AndroidInterface?: NativeAndroidMicBridge;
+      NativeAndroid?: NativeAndroidMicBridge;
+    };
+    const bridge = win.Android ?? win.AndroidBridge ?? win.AndroidInterface ?? win.NativeAndroid;
+    bridge?.requestMicrophonePermission?.();
+    bridge?.requestAudioPermission?.();
+    bridge?.requestMicPermission?.();
+  } catch {
+    // Ignore optional native bridge errors
+  }
+
+  try {
+    if (
+      typeof navigator !== 'undefined' &&
+      navigator.mediaDevices &&
+      typeof navigator.mediaDevices.getUserMedia === 'function'
+    ) {
+      return {
+        streamPromise: navigator.mediaDevices.getUserMedia({ audio: true }),
+      };
+    }
+
+    const legacyNav = typeof navigator !== 'undefined' ? (navigator as LegacyNavigator) : null;
+    const legacyGetUserMedia = legacyNav?.webkitGetUserMedia ?? legacyNav?.getUserMedia;
+    if (legacyNav && typeof legacyGetUserMedia === 'function') {
+      return {
+        streamPromise: new Promise<MediaStream>((resolve, reject) => {
+          legacyGetUserMedia.call(legacyNav, { audio: true }, resolve, reject);
+        }),
+      };
+    }
+
+    return {
+      syncError: {
+        name: 'MediaDevicesUnavailable',
+        message: 'Microphone capture interface unavailable',
+      },
+    };
+  } catch (err) {
+    return { syncError: err };
+  }
+}
+
+export function canOpenNativeAndroidSettings(): boolean {
+  try {
+    const win = window as unknown as {
+      Android?: NativeAndroidMicBridge;
+      AndroidBridge?: NativeAndroidMicBridge;
+      AndroidInterface?: NativeAndroidMicBridge;
+      NativeAndroid?: NativeAndroidMicBridge;
+    };
+    const bridge = win.Android ?? win.AndroidBridge ?? win.AndroidInterface ?? win.NativeAndroid;
+    return typeof bridge?.openAppSettings === 'function';
+  } catch {
+    return false;
+  }
+}
+
+export function openNativeAndroidAppSettings(): void {
+  try {
+    const win = window as unknown as {
+      Android?: NativeAndroidMicBridge;
+      AndroidBridge?: NativeAndroidMicBridge;
+      AndroidInterface?: NativeAndroidMicBridge;
+      NativeAndroid?: NativeAndroidMicBridge;
+    };
+    const bridge = win.Android ?? win.AndroidBridge ?? win.AndroidInterface ?? win.NativeAndroid;
+    bridge?.openAppSettings?.();
+  } catch {
+    // Ignore
+  }
+}
+
 function normalizeTurnHost(raw: string | undefined): string {
   const cleaned = (raw ?? 'standard.relay.metered.ca')
     .trim()
@@ -1997,21 +2103,57 @@ export class ChampionsMultiplayerClient {
         : '';
 
     if (rawName === 'NotAllowedError' || rawName === 'PermissionDeniedError') {
-      return `فشل تشغيل الميكروفون (${rawName}): تم رفض الإذن — اسمح بإذن الميكروفون للتطبيق/المتصفح.`;
+      return `تعذر تشغيل الميكروفون (${rawName}): فعّل إذن الميكروفون للعبة من إعدادات التطبيق على أندرويد ثم اضغط إعادة المحاولة.`;
     }
     if (rawName === 'NotFoundError' || rawName === 'DevicesNotFoundError') {
-      return `فشل تشغيل الميكروفون (${rawName}): لم يتم العثور على ميكروفون على الجهاز.`;
+      return `تعذر تشغيل الميكروفون (${rawName}): لم يتم العثور على ميكروفون متاح في الجهاز.`;
     }
     if (rawName === 'NotReadableError' || rawName === 'TrackStartError') {
-      return `فشل تشغيل الميكروفون (${rawName}): الميكروفون مستخدم من تطبيق آخر حالياً.`;
+      return `تعذر تشغيل الميكروفون (${rawName}): الميكروفون مستخدم حالياً في تطبيق آخر.`;
     }
     if (rawName === 'SecurityError' || rawName === 'MediaDevicesUnavailable') {
-      return `فشل تشغيل الميكروفون (${rawName}): يتطلب اتصالاً آمناً HTTPS ودعم الميكروفون في WebView.`;
+      return `تعذر تشغيل الميكروفون (${rawName}): تأكد من منح صلاحية تسجيل الصوت (RECORD_AUDIO) في إعدادات التطبيق على أندرويد.`;
     }
     if (rawName === 'OverconstrainedError') {
-      return `فشل تشغيل الميكروفون (${rawName}): إعدادات الصوت غير مدعومة على هذا الجهاز.`;
+      return `تعذر تشغيل الميكروفون (${rawName}): إعدادات الصوت غير مدعومة على هذا الجهاز.`;
     }
-    return `فشل تشغيل الميكروفون (${rawName}${rawMsg ? `: ${rawMsg}` : ''}).`;
+    return `تعذر تشغيل الميكروفون (${rawName}${rawMsg ? `: ${rawMsg}` : ''}).`;
+  }
+
+  private tryCordovaAndroidAudioPermission(): Promise<boolean> {
+    return new Promise((resolve) => {
+      try {
+        const cordovaPerms = (
+          window as unknown as {
+            cordova?: {
+              plugins?: {
+                permissions?: {
+                  RECORD_AUDIO?: string;
+                  requestPermission?: (
+                    perm: string,
+                    ok: (status: { hasPermission?: boolean }) => void,
+                    fail: () => void,
+                  ) => void;
+                };
+              };
+            };
+          }
+        ).cordova?.plugins?.permissions;
+
+        if (!cordovaPerms?.requestPermission) {
+          resolve(false);
+          return;
+        }
+        const permName = cordovaPerms.RECORD_AUDIO ?? 'android.permission.RECORD_AUDIO';
+        cordovaPerms.requestPermission(
+          permName,
+          (status) => resolve(Boolean(status?.hasPermission)),
+          () => resolve(false),
+        );
+      } catch {
+        resolve(false);
+      }
+    });
   }
 
   private broadcastVoiceStatus(micEnabled: boolean): void {
@@ -2036,7 +2178,7 @@ export class ChampionsMultiplayerClient {
   /**
    * Optional microphone toggle (audio-only, zero camera).
    * Accepts a pre-requested `getUserMedia({ audio: true })` Promise created synchronously as the VERY FIRST line of onClick
-   * so Android PWA / WebView always opens the native microphone permission dialog.
+   * so Android opens the native microphone permission dialog immediately on tap.
    */
   public async toggleMicrophone(
     preRequestedStreamPromise?: Promise<MediaStream>,
@@ -2054,7 +2196,7 @@ export class ChampionsMultiplayerClient {
       return false;
     }
 
-    // Immediate synchronous error captured inside onClick (e.g. MediaDevicesUnavailable / SecurityError)
+    // Immediate synchronous error captured inside onClick
     if (syncError) {
       this.stopLocalMicStream();
       this.emitVoiceState({
@@ -2065,34 +2207,19 @@ export class ChampionsMultiplayerClient {
       return false;
     }
 
-    // If caller didn't pre-invoke getUserMedia, invoke it IMMEDIATELY right here BEFORE any await or state mutation!
+    // If caller didn't pre-invoke getUserMedia, invoke it IMMEDIATELY right here BEFORE any await!
     let streamPromise = preRequestedStreamPromise;
     if (!streamPromise) {
-      if (
-        typeof navigator === 'undefined' ||
-        !navigator.mediaDevices ||
-        typeof navigator.mediaDevices.getUserMedia !== 'function'
-      ) {
+      const req = requestAndroidMicrophoneStream();
+      if (req.syncError || !req.streamPromise) {
         this.emitVoiceState({
           micEnabled: false,
           micBusy: false,
-          error: this.formatMicTechnicalError({
-            name: 'MediaDevicesUnavailable',
-            message: 'navigator.mediaDevices.getUserMedia is not available',
-          }),
+          error: this.formatMicTechnicalError(req.syncError),
         });
         return false;
       }
-      try {
-        streamPromise = navigator.mediaDevices.getUserMedia({ audio: true });
-      } catch (err) {
-        this.emitVoiceState({
-          micEnabled: false,
-          micBusy: false,
-          error: this.formatMicTechnicalError(err),
-        });
-        return false;
-      }
+      streamPromise = req.streamPromise;
     }
 
     // Unlock/resume AudioContext synchronously on the same user tap gesture
@@ -2100,7 +2227,19 @@ export class ChampionsMultiplayerClient {
     this.emitVoiceState({ micBusy: true, error: null });
 
     try {
-      const stream = await streamPromise;
+      let stream: MediaStream;
+      try {
+        stream = await streamPromise;
+      } catch (firstErr) {
+        // If wrapped in Cordova/Ionic Android APK and runtime RECORD_AUDIO wasn't granted yet, request it and retry once
+        const granted = await this.tryCordovaAndroidAudioPermission();
+        if (granted && navigator.mediaDevices?.getUserMedia) {
+          stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        } else {
+          throw firstErr;
+        }
+      }
+
       this.stopLocalMicStream();
       this.localStream = stream;
       const audioTrack = stream.getAudioTracks()[0] ?? null;

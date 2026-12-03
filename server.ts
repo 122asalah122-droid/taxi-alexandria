@@ -458,6 +458,10 @@ async function buildIceServersResponse() {
 async function startServer() {
   const app = express();
   app.set('trust proxy', 1);
+  app.use((_req, res, next) => {
+    res.setHeader('Permissions-Policy', 'microphone=(self)');
+    next();
+  });
   app.use(express.json({ limit: '32kb' }));
 
   app.get('/api/health', (_req, res) => {

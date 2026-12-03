@@ -17,7 +17,12 @@ import {
   X,
 } from 'lucide-react';
 import { formatEgp } from '../game/data';
-import { VoiceUiState } from '../game/multiplayerClient';
+import {
+  canOpenNativeAndroidSettings,
+  openNativeAndroidAppSettings,
+  requestAndroidMicrophoneStream,
+  VoiceUiState,
+} from '../game/multiplayerClient';
 import { ChampionsMode, ChampionsRoomState, PlayerProfile } from '../game/types';
 
 interface ChampionsChallengeModalProps {
@@ -115,25 +120,8 @@ export const ChampionsChallengeModal: React.FC<ChampionsChallengeModalProps> = (
   const handleDirectMicClick = () => {
     if (voiceState.micBusy) return;
     if (!voiceState.micEnabled) {
-      // Call getUserMedia({ audio: true }) DIRECTLY as the very first command inside onClick (zero await/delay before it)
-      let streamPromise: Promise<MediaStream> | undefined;
-      let syncError: unknown;
-      try {
-        if (
-          typeof navigator !== 'undefined' &&
-          navigator.mediaDevices &&
-          typeof navigator.mediaDevices.getUserMedia === 'function'
-        ) {
-          streamPromise = navigator.mediaDevices.getUserMedia({ audio: true });
-        } else {
-          syncError = {
-            name: 'MediaDevicesUnavailable',
-            message: 'navigator.mediaDevices.getUserMedia is not available',
-          };
-        }
-      } catch (err) {
-        syncError = err;
-      }
+      // Trigger Android microphone permission & getUserMedia({ audio: true }) IMMEDIATELY as the first command on tap
+      const { streamPromise, syncError } = requestAndroidMicrophoneStream();
       onToggleMic(streamPromise, syncError);
       return;
     }
@@ -501,9 +489,27 @@ export const ChampionsChallengeModal: React.FC<ChampionsChallengeModalProps> = (
                 {voiceState.error && (
                   <div
                     role="alert"
-                    className="rounded-lg bg-rose-950/85 border border-rose-400/60 px-2.5 py-2 text-[11px] font-bold text-rose-200 leading-relaxed break-words"
+                    className="rounded-lg bg-rose-950/85 border border-rose-400/60 px-2.5 py-2 text-[11px] font-bold text-rose-200 leading-relaxed break-words space-y-2"
                   >
-                    {voiceState.error}
+                    <div>{voiceState.error}</div>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={handleDirectMicClick}
+                        className="px-2.5 py-1 rounded-lg bg-amber-400/20 hover:bg-amber-400/30 border border-amber-300/60 text-amber-200 text-[10px] font-black"
+                      >
+                        إعادة المحاولة
+                      </button>
+                      {canOpenNativeAndroidSettings() && (
+                        <button
+                          type="button"
+                          onClick={openNativeAndroidAppSettings}
+                          className="px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/20 border border-white/25 text-white text-[10px] font-black"
+                        >
+                          فتح إعدادات التطبيق
+                        </button>
+                      )}
+                    </div>
                   </div>
                 )}
               </div>

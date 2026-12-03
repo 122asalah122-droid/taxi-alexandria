@@ -40,6 +40,7 @@ import {
   ChampionsMultiplayerClient,
   getLocalPlayerId,
   loadBlockedPlayers,
+  requestAndroidMicrophoneStream,
   saveBlockedPlayers,
   VoiceUiState,
 } from './game/multiplayerClient';
@@ -961,25 +962,11 @@ export default function App() {
       let errObj = syncError;
       const client = mpClientRef.current;
 
-      // If triggered directly from an in-game button (without a pre-requested promise),
-      // invoke getUserMedia({ audio: true }) synchronously as the very first command inside onClick!
+      // Invoke Android microphone request / getUserMedia({ audio: true }) synchronously as line 1 of onClick!
       if (!streamPromise && !errObj && client && !client.getVoiceState().micEnabled) {
-        try {
-          if (
-            typeof navigator !== 'undefined' &&
-            navigator.mediaDevices &&
-            typeof navigator.mediaDevices.getUserMedia === 'function'
-          ) {
-            streamPromise = navigator.mediaDevices.getUserMedia({ audio: true });
-          } else {
-            errObj = {
-              name: 'MediaDevicesUnavailable',
-              message: 'navigator.mediaDevices.getUserMedia is not available',
-            };
-          }
-        } catch (err) {
-          errObj = err;
-        }
+        const req = requestAndroidMicrophoneStream();
+        streamPromise = req.streamPromise;
+        errObj = req.syncError;
       }
 
       // Immediately resume AudioContext(s) inside the same user touch gesture
