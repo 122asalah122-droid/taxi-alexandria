@@ -1,8 +1,10 @@
 import React, { useState } from 'react';
 import {
+  Camera,
   Check,
   Clock,
   Copy,
+  Lock,
   LogOut,
   Mic,
   MicOff,
@@ -325,6 +327,36 @@ export const ChampionsChallengeModal: React.FC<ChampionsChallengeModalProps> = (
                     دخول وبدء فوري
                   </button>
                 </div>
+              </div>
+
+              {/* Locked Upcoming Event: Alexandria vs Cairo Online Voice & Camera */}
+              <div
+                aria-disabled="true"
+                className="rounded-xl bg-[#0E1728] border border-amber-400/45 p-3 flex items-center justify-between gap-2.5 opacity-90 cursor-not-allowed select-none"
+              >
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div className="w-10 h-10 rounded-xl bg-amber-500/15 border border-amber-400/55 flex items-center justify-center text-[#ffd700] shrink-0">
+                    <Lock className="w-5 h-5" />
+                  </div>
+                  <div className="min-w-0 space-y-0.5">
+                    <div className="text-[10px] font-black text-amber-300 flex items-center gap-1">
+                      <Lock className="w-3 h-3" />
+                      <span>حدث قريب جداً</span>
+                    </div>
+                    <div className="text-xs font-black text-white leading-snug">
+                      تحدي أبطال الإسكندرية مع أبطال القاهرة
+                    </div>
+                    <div className="text-[11px] font-bold text-slate-300 flex items-center gap-1.5">
+                      <Mic className="w-3 h-3 text-emerald-300" />
+                      <Camera className="w-3 h-3 text-sky-300" />
+                      <span>أونلاين صوت وكاميرا</span>
+                    </div>
+                  </div>
+                </div>
+                <span className="shrink-0 px-2.5 py-1 rounded-lg bg-slate-900 border border-amber-400/40 text-amber-200 text-[10px] font-black flex items-center gap-1">
+                  <Lock className="w-3 h-3 text-[#ffd700]" />
+                  <span>قريباً</span>
+                </span>
               </div>
             </>
           ) : (

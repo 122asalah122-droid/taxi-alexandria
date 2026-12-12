@@ -1677,6 +1677,45 @@ export default function App() {
             </button>
           </div>
 
+          {/* Locked Upcoming Event Banner: Alexandria vs Cairo Online Voice & Camera */}
+          <div
+            aria-disabled="true"
+            className="relative z-10 w-full max-w-4xl mx-auto mt-3 rounded-2xl bg-[#0F1726]/92 border-2 border-amber-400/45 px-4 py-3.5 sm:px-5 sm:py-4 shadow-xl select-none cursor-not-allowed overflow-hidden"
+          >
+            <div className="flex flex-col sm:flex-row items-center justify-between gap-3 text-center sm:text-right">
+              <div className="flex items-center gap-3">
+                <div className="w-12 h-12 rounded-xl bg-amber-500/15 border-2 border-amber-400/60 flex items-center justify-center text-[#ffd700] shrink-0 shadow-inner">
+                  <Lock className="w-6 h-6" />
+                </div>
+                <div className="space-y-0.5">
+                  <div className="inline-flex items-center gap-1.5 text-[11px] font-black text-amber-300">
+                    <Lock className="w-3.5 h-3.5" />
+                    <span>حدث قريب جداً</span>
+                  </div>
+                  <div className="text-sm sm:text-base font-black text-white leading-snug">
+                    تحدي أبطال الإسكندرية مع أبطال القاهرة
+                  </div>
+                  <div className="flex items-center justify-center sm:justify-start gap-2 text-xs font-bold text-slate-300">
+                    <span className="inline-flex items-center gap-1 text-emerald-300">
+                      <Mic className="w-3.5 h-3.5" />
+                      <span>أونلاين صوت</span>
+                    </span>
+                    <span className="text-slate-500">·</span>
+                    <span className="inline-flex items-center gap-1 text-sky-300">
+                      <Camera className="w-3.5 h-3.5" />
+                      <span>وكاميرا</span>
+                    </span>
+                  </div>
+                </div>
+              </div>
+
+              <div className="shrink-0 px-3.5 py-2 rounded-xl bg-slate-900/90 border border-amber-400/45 text-amber-200 text-xs font-black flex items-center gap-1.5">
+                <Lock className="w-4 h-4 text-[#ffd700]" />
+                <span>مغلق · قريباً جداً</span>
+              </div>
+            </div>
+          </div>
+
           {/* Bottom Copyright Footer */}
           <footer className="relative z-10 text-center text-[11px] sm:text-xs text-[#64748b] pt-2">
             إصدار الموبايل 1.0 • جميع الحقوق محفوظة
