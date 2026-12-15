@@ -56,8 +56,10 @@ import {
   hideBottomBannerAd,
   initializeAdMob,
   maybeShowInterstitialAfterRound,
+  preloadRewardedAd,
   RewardedAdQuotaStatus,
   showRewardedAdForBonus,
+  showRewardedAdForFinePayment,
 } from './game/admob';
 import {
   checkRemoveAdsEntitlement,
@@ -200,6 +202,8 @@ export default function App() {
   const [lastSummary, setLastSummary] = useState<RunSummary | null>(null);
   const [introHintVisible, setIntroHintVisible] = useState(false);
   const [rewardAdBusy, setRewardAdBusy] = useState(false);
+  const [fineAdPromptOpen, setFineAdPromptOpen] = useState(false);
+  const [fineAdBusy, setFineAdBusy] = useState(false);
   const [rewardQuota, setRewardQuota] = useState<RewardedAdQuotaStatus>(() => getRewardedAdQuotaStatus());
   const [billingMessage, setBillingMessage] = useState<string | null>(null);
   const billingToastTimerRef = useRef<number | null>(null);
@@ -316,14 +320,22 @@ export default function App() {
     });
   }, []);
 
-  // Keep DOM/wrapper ad-free flag synchronized, ensure bottom banner stays disabled, and init AdMob for Interstitial/Rewarded
+  // Keep DOM/wrapper ad-free flag synchronized, ensure bottom banner stays disabled, init AdMob, and preload Rewarded Ad immediately on launch
   useEffect(() => {
     syncAdFreeDocumentFlag(adsRemoved);
     void hideBottomBannerAd();
     if (!adsRemoved) {
-      void initializeAdMob(false);
+      void initializeAdMob(false).then(() => preloadRewardedAd(false));
     }
   }, [adsRemoved]);
+
+  // Automatically close the fine-payment ad prompt once fines reach 0 or player can cover them
+  useEffect(() => {
+    const unpaidFines = Math.max(0, progress.pendingFines ?? 0);
+    if (unpaidFines <= 0 || progress.wallet >= unpaidFines) {
+      setFineAdPromptOpen(false);
+    }
+  }, [progress.pendingFines, progress.wallet]);
 
   // Honor any previously verified remove_ads Google Play entitlement silently
   useEffect(() => {
@@ -1172,12 +1184,12 @@ export default function App() {
   const handleWatchRewardedAd = useCallback(async () => {
     const latestQuota = getRewardedAdQuotaStatus();
     setRewardQuota(latestQuota);
-    if (adsRemoved || rewardAdBusy) return;
-    if (!latestQuota.canWatch) {
+    if (adsRemoved || rewardAdBusy || fineAdBusy) return;
+    if (!latestQuota.canWatch || latestQuota.remainingDailyUses <= 0) {
       showBillingMessage(
         latestQuota.reason === 'cooldown'
           ? `يرجى الانتظار ${latestQuota.formattedCooldown} قبل مشاهدة إعلان جديد.`
-          : `تم استهلاك الحد الأقصى اليومي للمكافآت (${latestQuota.maxDailyUses}/${latestQuota.maxDailyUses}) — يتجدد تلقائياً خلال ${latestQuota.formattedDailyReset} ساعة.`,
+          : `تم استهلاك جميع المكافآت اليومية (0/${latestQuota.maxDailyUses})`,
       );
       return;
     }
@@ -1189,32 +1201,21 @@ export default function App() {
       if (outcome.status === 'rewarded') {
         const bonus = outcome.amount;
         const today = getTodayDateKey();
-        let deductedForFine = 0;
-        let netBonus = bonus;
-        let remainingAfter = 0;
         updateProgress((prev) => {
           const sameDay = prev.dailyDate === today;
-          const currentDebt = Math.max(0, prev.pendingFines ?? 0);
-          deductedForFine = Math.min(currentDebt, bonus);
-          netBonus = bonus - deductedForFine;
-          remainingAfter = currentDebt - deductedForFine;
           return {
             ...prev,
-            wallet: prev.wallet + netBonus,
-            pendingFines: remainingAfter,
-            dailyEarnings: (sameDay ? (prev.dailyEarnings ?? 0) : 0) + netBonus,
+            wallet: prev.wallet + bonus,
+            dailyEarnings: (sameDay ? (prev.dailyEarnings ?? 0) : 0) + bonus,
             dailyDate: today,
           };
         });
         soundFX.playDropoff();
         showBillingMessage(
-          deductedForFine > 0
-            ? remainingAfter > 0
-              ? `تم خصم ${formatEgp(deductedForFine)} ج.م من المكافأة لسداد المخالفة (متبقي: ${formatEgp(remainingAfter)} ج.م)`
-              : `تم سداد المخالفة بالكامل (-${formatEgp(deductedForFine)} ج.م) وإضافة +${formatEgp(netBonus)} ج.م لرصيدك!`
-            : `🎉 مبروك! تمت إضافة +${formatEgp(bonus)} ج.م لرصيدك (متبقي اليوم: ${outcome.quota.remainingDailyUses}/${outcome.quota.maxDailyUses})`,
+          `🎉 مبروك! تمت إضافة +${formatEgp(bonus)} ج.م لرصيدك (${outcome.quota.remainingDailyUses}/${outcome.quota.maxDailyUses})`,
         );
       } else if (
+        outcome.status === 'not_ready' ||
         outcome.status === 'incomplete' ||
         outcome.status === 'cooldown' ||
         outcome.status === 'daily_limit' ||
@@ -1225,7 +1226,34 @@ export default function App() {
     } finally {
       setRewardAdBusy(false);
     }
-  }, [adsRemoved, rewardAdBusy, showBillingMessage, updateProgress]);
+  }, [adsRemoved, fineAdBusy, rewardAdBusy, showBillingMessage, updateProgress]);
+
+  const handleWatchFineRewardedAd = useCallback(async () => {
+    if (adsRemoved || fineAdBusy || rewardAdBusy) return;
+    const unpaidFines = Math.max(0, progress.pendingFines ?? 0);
+    if (unpaidFines <= 0) {
+      setFineAdPromptOpen(false);
+      return;
+    }
+
+    setFineAdBusy(true);
+    try {
+      const outcome = await showRewardedAdForFinePayment(adsRemoved);
+      if (outcome.status === 'rewarded') {
+        updateProgress((prev) => ({
+          ...prev,
+          pendingFines: 0,
+        }));
+        setFineAdPromptOpen(false);
+        soundFX.playDropoff();
+        showBillingMessage('✅ تم دفع المخالفة بالكامل! المخالفات الآن: 0 ج.م');
+      } else if (outcome.status === 'not_ready' || outcome.status === 'incomplete') {
+        showBillingMessage(outcome.message);
+      }
+    } finally {
+      setFineAdBusy(false);
+    }
+  }, [adsRemoved, fineAdBusy, progress.pendingFines, rewardAdBusy, showBillingMessage, updateProgress]);
 
   const handleGameOver = useCallback(
     (summary: RunSummary) => {
@@ -1546,9 +1574,50 @@ export default function App() {
               )}
 
               {(progress.pendingFines ?? 0) > 0 && (
-                <div className="px-3 py-1.5 sm:py-2 rounded-xl bg-rose-950/90 border-[1.5px] border-rose-400 text-rose-200 font-extrabold text-xs flex items-center gap-1.5 font-mono tabular-nums shadow-md">
-                  <span aria-hidden="true">🚓</span>
-                  <span>مخالفات: -{formatEgp(progress.pendingFines ?? 0)} ج.م</span>
+                <div className="relative">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const unpaidFines = Math.max(0, progress.pendingFines ?? 0);
+                      if (unpaidFines > 0 && progress.wallet < unpaidFines) {
+                        setFineAdPromptOpen((open) => !open);
+                      } else if (unpaidFines > 0) {
+                        showBillingMessage('معاك رصيد كافي لدفع المخالفة من رصيدك.');
+                      }
+                    }}
+                    className="px-3 py-1.5 sm:py-2 rounded-xl bg-rose-950/90 hover:bg-rose-900 border-[1.5px] border-rose-400 text-rose-200 font-extrabold text-xs flex items-center gap-1.5 font-mono tabular-nums shadow-md transition-all cursor-pointer"
+                  >
+                    <span aria-hidden="true">🚓</span>
+                    <span>مخالفات: -{formatEgp(progress.pendingFines ?? 0)} ج.م</span>
+                  </button>
+
+                  {fineAdPromptOpen &&
+                    !adsRemoved &&
+                    (progress.pendingFines ?? 0) > 0 &&
+                    progress.wallet < (progress.pendingFines ?? 0) && (
+                      <div className="absolute top-full right-0 mt-2 z-30 min-w-[230px] p-2.5 rounded-xl bg-[#0f172a]/95 border border-rose-400/70 shadow-2xl flex flex-col gap-2">
+                        <div className="flex items-center justify-between gap-2 text-[11px] font-bold text-rose-200">
+                          <span>مخالفات: -{formatEgp(progress.pendingFines ?? 0)} ج.م</span>
+                          <button
+                            type="button"
+                            onClick={() => setFineAdPromptOpen(false)}
+                            aria-label="إغلاق"
+                            className="p-0.5 rounded-md text-slate-400 hover:text-white hover:bg-white/10"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={handleWatchFineRewardedAd}
+                          disabled={fineAdBusy || rewardAdBusy}
+                          className="w-full px-3 py-2 rounded-lg bg-amber-400 hover:bg-amber-300 disabled:opacity-60 disabled:cursor-not-allowed text-slate-950 font-black text-xs flex items-center justify-center gap-1.5 shadow-md transition-colors"
+                        >
+                          <Gift className="w-3.5 h-3.5 shrink-0" />
+                          <span>{fineAdBusy ? 'جاري التحميل...' : 'شاهد اعلان لدفع المخالفة'}</span>
+                        </button>
+                      </div>
+                    )}
                 </div>
               )}
 
@@ -1556,8 +1625,8 @@ export default function App() {
                 <button
                   type="button"
                   onClick={handleWatchRewardedAd}
-                  disabled={rewardAdBusy || !rewardQuota.canWatch}
-                  className="px-3 sm:px-3.5 py-1.5 sm:py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-60 disabled:cursor-not-allowed border border-emerald-300 text-slate-950 font-black text-xs sm:text-sm flex items-center gap-1.5 transition-all hover:scale-105 disabled:hover:scale-100 shadow-md font-mono tabular-nums"
+                  disabled={rewardAdBusy || fineAdBusy || !rewardQuota.canWatch || rewardQuota.remainingDailyUses <= 0}
+                  className="px-3 sm:px-3.5 py-1.5 sm:py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 disabled:cursor-not-allowed border border-emerald-300 text-slate-950 font-black text-xs sm:text-sm flex items-center gap-1.5 transition-all hover:scale-105 disabled:hover:scale-100 shadow-md font-mono tabular-nums"
                 >
                   <Gift className="w-3.5 h-3.5 shrink-0" />
                   <span>
@@ -1565,8 +1634,8 @@ export default function App() {
                       ? 'جاري التحميل...'
                       : rewardQuota.reason === 'cooldown'
                         ? `انتظر ${rewardQuota.formattedCooldown}`
-                        : rewardQuota.reason === 'daily_limit'
-                          ? `الحد اليومي (${rewardQuota.claimsUsed}/${rewardQuota.maxDailyUses})`
+                        : rewardQuota.remainingDailyUses <= 0
+                          ? `فلوس مجانية +${formatEgp(ADMOB_CONFIG.rewardAmount)} ج.م (0/${rewardQuota.maxDailyUses})`
                           : `فلوس مجانية +${formatEgp(ADMOB_CONFIG.rewardAmount)} ج.م (${rewardQuota.remainingDailyUses}/${rewardQuota.maxDailyUses})`}
                   </span>
                 </button>
@@ -1887,8 +1956,8 @@ export default function App() {
                     <button
                       type="button"
                       onClick={handleWatchRewardedAd}
-                      disabled={rewardAdBusy || !rewardQuota.canWatch}
-                      className="px-2.5 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 disabled:opacity-60 disabled:cursor-not-allowed text-slate-950 font-black text-xs flex items-center gap-1 whitespace-nowrap transition-colors font-mono tabular-nums"
+                      disabled={rewardAdBusy || fineAdBusy || !rewardQuota.canWatch || rewardQuota.remainingDailyUses <= 0}
+                      className="px-2.5 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 disabled:cursor-not-allowed text-slate-950 font-black text-xs flex items-center gap-1 whitespace-nowrap transition-colors font-mono tabular-nums"
                     >
                       <Gift className="w-3.5 h-3.5 shrink-0" />
                       <span>
@@ -1896,9 +1965,7 @@ export default function App() {
                           ? 'جاري...'
                           : rewardQuota.reason === 'cooldown'
                             ? rewardQuota.formattedCooldown
-                            : rewardQuota.reason === 'daily_limit'
-                              ? `الحد (${rewardQuota.claimsUsed}/${rewardQuota.maxDailyUses})`
-                              : `+${formatEgp(ADMOB_CONFIG.rewardAmount)} ج.م (${rewardQuota.remainingDailyUses}/${rewardQuota.maxDailyUses})`}
+                            : `+${formatEgp(ADMOB_CONFIG.rewardAmount)} ج.م (${rewardQuota.remainingDailyUses}/${rewardQuota.maxDailyUses})`}
                       </span>
                     </button>
                   )}
@@ -2761,8 +2828,8 @@ export default function App() {
                       <button
                         type="button"
                         onClick={handleWatchRewardedAd}
-                        disabled={rewardAdBusy || !rewardQuota.canWatch}
-                        className="w-full py-3 px-4 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-60 disabled:cursor-not-allowed border border-emerald-300 text-slate-950 font-black text-xs sm:text-sm flex items-center justify-center gap-2 shadow-lg transition-colors font-mono tabular-nums"
+                        disabled={rewardAdBusy || fineAdBusy || !rewardQuota.canWatch || rewardQuota.remainingDailyUses <= 0}
+                        className="w-full py-3 px-4 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 disabled:cursor-not-allowed border border-emerald-300 text-slate-950 font-black text-xs sm:text-sm flex items-center justify-center gap-2 shadow-lg transition-colors font-mono tabular-nums"
                       >
                         <Gift className="w-4 h-4 shrink-0" />
                         <span>
@@ -2770,9 +2837,9 @@ export default function App() {
                             ? 'جاري تحميل الإعلان...'
                             : rewardQuota.reason === 'cooldown'
                               ? `انتظر ${rewardQuota.formattedCooldown} للمكافأة القادمة`
-                              : rewardQuota.reason === 'daily_limit'
-                                ? `تم استهلاك الحد اليومي (${rewardQuota.claimsUsed}/${rewardQuota.maxDailyUses})`
-                                : `شاهد إعلان وخد مكافأة (+${formatEgp(ADMOB_CONFIG.rewardAmount)} ج.م · متبقي ${rewardQuota.remainingDailyUses}/${rewardQuota.maxDailyUses})`}
+                              : rewardQuota.remainingDailyUses <= 0
+                                ? `فلوس مجانية +${formatEgp(ADMOB_CONFIG.rewardAmount)} ج.م (0/${rewardQuota.maxDailyUses})`
+                                : `شاهد إعلان وخد مكافأة (+${formatEgp(ADMOB_CONFIG.rewardAmount)} ج.م · ${rewardQuota.remainingDailyUses}/${rewardQuota.maxDailyUses})`}
                         </span>
                       </button>
                       {billingMessage && (

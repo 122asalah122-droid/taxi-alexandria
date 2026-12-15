@@ -103,8 +103,8 @@ export const GarageView: React.FC<GarageViewProps> = ({
             <button
               type="button"
               onClick={onWatchRewardedAd}
-              disabled={rewardAdBusy || !rewardQuota.canWatch}
-              className="min-h-[44px] px-4 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-60 disabled:cursor-not-allowed border border-emerald-300 text-slate-950 font-black text-xs sm:text-sm flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 font-mono tabular-nums"
+              disabled={rewardAdBusy || !rewardQuota.canWatch || rewardQuota.remainingDailyUses <= 0}
+              className="min-h-[44px] px-4 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 disabled:cursor-not-allowed border border-emerald-300 text-slate-950 font-black text-xs sm:text-sm flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 font-mono tabular-nums"
             >
               <Gift className="w-4 h-4 shrink-0" />
               <span>
@@ -112,9 +112,7 @@ export const GarageView: React.FC<GarageViewProps> = ({
                   ? 'جاري التحميل...'
                   : rewardQuota.reason === 'cooldown'
                     ? `انتظر ${rewardQuota.formattedCooldown}`
-                    : rewardQuota.reason === 'daily_limit'
-                      ? `الحد اليومي (${rewardQuota.claimsUsed}/${rewardQuota.maxDailyUses})`
-                      : `مكافأة +${formatEgp(ADMOB_CONFIG.rewardAmount)} ج.م (${rewardQuota.remainingDailyUses}/${rewardQuota.maxDailyUses})`}
+                    : `مكافأة +${formatEgp(ADMOB_CONFIG.rewardAmount)} ج.م (${rewardQuota.remainingDailyUses}/${rewardQuota.maxDailyUses})`}
               </span>
             </button>
           )}

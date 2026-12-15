@@ -683,8 +683,8 @@ export const RaceSetupScreen: React.FC<RaceSetupScreenProps> = ({
             <button
               type="button"
               onClick={onWatchRewardedAd}
-              disabled={rewardAdBusy || !rewardQuota.canWatch}
-              className="min-h-[38px] px-3 py-1.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-60 disabled:cursor-not-allowed border border-emerald-300 text-slate-950 font-black text-xs flex items-center gap-1 whitespace-nowrap shrink-0 font-mono tabular-nums"
+              disabled={rewardAdBusy || !rewardQuota.canWatch || rewardQuota.remainingDailyUses <= 0}
+              className="min-h-[38px] px-3 py-1.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 disabled:cursor-not-allowed border border-emerald-300 text-slate-950 font-black text-xs flex items-center gap-1 whitespace-nowrap shrink-0 font-mono tabular-nums"
             >
               <Gift className="w-3.5 h-3.5 shrink-0" />
               <span>
@@ -692,9 +692,7 @@ export const RaceSetupScreen: React.FC<RaceSetupScreenProps> = ({
                   ? 'جاري...'
                   : rewardQuota.reason === 'cooldown'
                     ? rewardQuota.formattedCooldown
-                    : rewardQuota.reason === 'daily_limit'
-                      ? `الحد (${rewardQuota.claimsUsed}/${rewardQuota.maxDailyUses})`
-                      : `+${formatEgp(ADMOB_CONFIG.rewardAmount)} ج.م (${rewardQuota.remainingDailyUses}/${rewardQuota.maxDailyUses})`}
+                    : `+${formatEgp(ADMOB_CONFIG.rewardAmount)} ج.م (${rewardQuota.remainingDailyUses}/${rewardQuota.maxDailyUses})`}
               </span>
             </button>
           )}

@@ -490,7 +490,7 @@ async function startServer() {
         appId: 'ca-app-pub-2226579682603861~7973735969',
         bannerUnitId: 'ca-app-pub-2226579682603861/6180928955',
         interstitialUnitId: 'ca-app-pub-2226579682603861/5593104307',
-        rewardedUnitId: 'ca-app-pub-2226579682603861/1142723402',
+        rewardedUnitId: 'ca-app-pub-2226579682603861/2103740845',
       },
       recommendedWebSectionSettings: {
         enableJavaScript: true,

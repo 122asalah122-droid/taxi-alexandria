@@ -4,9 +4,9 @@ export const ADMOB_CONFIG = {
   appId: 'ca-app-pub-2226579682603861~7973735969',
   bannerUnitId: 'ca-app-pub-2226579682603861/6180928955',
   interstitialUnitId: 'ca-app-pub-2226579682603861/5593104307',
-  rewardedUnitId: 'ca-app-pub-2226579682603861/1142723402',
+  rewardedUnitId: 'ca-app-pub-2226579682603861/2103740845',
   rewardAmount: 250,
-  rewardCooldownMs: 10 * 60 * 1000,
+  rewardCooldownMs: 0,
   rewardDailyLimit: 2,
   rewardWindowMs: 24 * 60 * 60 * 1000,
   interstitialTripsInterval: 3,
@@ -14,12 +14,17 @@ export const ADMOB_CONFIG = {
   bannerHeightPx: 56,
 } as const;
 
+export const AD_NOT_READY_MESSAGE = 'الاعلان مش جاهز حاول تاني';
+
 interface NativeAdMobBridge {
   initialize?: (appId: string) => void | Promise<void>;
   showBanner?: (adUnitId: string) => void | Promise<void>;
   hideBanner?: () => void | Promise<void>;
   showInterstitial?: (adUnitId: string) => boolean | Promise<boolean>;
-  showRewarded?: (adUnitId: string) => boolean | { rewarded?: boolean } | Promise<boolean | { rewarded?: boolean }>;
+  loadRewarded?: (adUnitId: string) => boolean | void | Promise<boolean | void>;
+  preloadRewarded?: (adUnitId: string) => boolean | void | Promise<boolean | void>;
+  isRewardedReady?: (adUnitId?: string) => boolean | Promise<boolean>;
+  showRewarded?: (adUnitId: string) => boolean | { rewarded?: boolean; ready?: boolean } | Promise<boolean | { rewarded?: boolean; ready?: boolean }>;
 }
 
 interface CapacitorAdMobPlugin {
@@ -69,10 +74,17 @@ export interface RewardedAdQuotaStatus {
 export type RewardedAdOutcome =
   | { status: 'rewarded'; amount: number; isFallback: boolean; quota: RewardedAdQuotaStatus }
   | { status: 'incomplete'; message: string; quota: RewardedAdQuotaStatus }
+  | { status: 'not_ready'; message: string; quota: RewardedAdQuotaStatus }
   | { status: 'cooldown'; message: string; quota: RewardedAdQuotaStatus }
   | { status: 'daily_limit'; message: string; quota: RewardedAdQuotaStatus }
   | { status: 'disabled'; quota: RewardedAdQuotaStatus }
   | { status: 'error'; message: string; quota: RewardedAdQuotaStatus };
+
+export type FineRewardedAdOutcome =
+  | { status: 'rewarded' }
+  | { status: 'incomplete'; message: string }
+  | { status: 'not_ready'; message: string }
+  | { status: 'disabled' };
 
 export type InterstitialAdOutcome =
   | { status: 'shown' }
@@ -230,6 +242,85 @@ export function isGooglePlayAdMobRuntime(): boolean {
 }
 
 let initializedOnce = false;
+let rewardedAdPreloaded = false;
+let rewardedAdPreloadPromise: Promise<boolean> | null = null;
+
+export function isRewardedAdReadySync(): boolean {
+  if (typeof window === 'undefined') return false;
+  const bridge = getNativeBridge();
+  if (bridge?.isRewardedReady) {
+    try {
+      const res = bridge.isRewardedReady(ADMOB_CONFIG.rewardedUnitId);
+      if (typeof res === 'boolean') return res;
+    } catch {
+      // Fall through to tracked flag
+    }
+  }
+  return rewardedAdPreloaded;
+}
+
+/**
+ * Preloads the Rewarded Ad (`ca-app-pub-2226579682603861/2103740845`) on app launch
+ * and automatically reloads a fresh Rewarded Ad after every completed or closed ad.
+ */
+export async function preloadRewardedAd(adsRemoved = false): Promise<boolean> {
+  if (adsRemoved) {
+    rewardedAdPreloaded = false;
+    return false;
+  }
+  if (rewardedAdPreloadPromise) {
+    return rewardedAdPreloadPromise;
+  }
+
+  rewardedAdPreloadPromise = (async () => {
+    try {
+      await initializeAdMob(false);
+      const bridge = getNativeBridge();
+      const cap = getCapacitorAdMob();
+
+      if (bridge) {
+        if (bridge.loadRewarded) {
+          const loaded = await bridge.loadRewarded(ADMOB_CONFIG.rewardedUnitId);
+          rewardedAdPreloaded = loaded === undefined ? true : Boolean(loaded);
+          return rewardedAdPreloaded;
+        }
+        if (bridge.preloadRewarded) {
+          const loaded = await bridge.preloadRewarded(ADMOB_CONFIG.rewardedUnitId);
+          rewardedAdPreloaded = loaded === undefined ? true : Boolean(loaded);
+          return rewardedAdPreloaded;
+        }
+        if (bridge.showRewarded) {
+          rewardedAdPreloaded = true;
+          return true;
+        }
+      }
+
+      if (cap?.prepareRewardVideoAd) {
+        await cap.prepareRewardVideoAd({
+          adId: ADMOB_CONFIG.rewardedUnitId,
+          isTesting: false,
+        });
+        rewardedAdPreloaded = true;
+        return true;
+      }
+
+      if (typeof getWin().adBreak === 'function') {
+        rewardedAdPreloaded = true;
+        return true;
+      }
+
+      rewardedAdPreloaded = false;
+      return false;
+    } catch {
+      rewardedAdPreloaded = false;
+      return false;
+    } finally {
+      rewardedAdPreloadPromise = null;
+    }
+  })();
+
+  return rewardedAdPreloadPromise;
+}
 
 export async function initializeAdMob(adsRemoved: boolean): Promise<void> {
   if (adsRemoved || !isGooglePlayAdMobRuntime()) return;
@@ -351,7 +442,7 @@ export async function maybeShowInterstitialAfterRound(
 
 type WebAdBreakResult = 'viewed' | 'dismissed' | 'unavailable';
 
-function tryGoogleAdPlacementRewarded(): Promise<WebAdBreakResult> {
+function tryGoogleAdPlacementRewarded(placementName = 'alexandria_free_cash_250'): Promise<WebAdBreakResult> {
   if (typeof window === 'undefined') return Promise.resolve('unavailable');
   const adBreakFn = getWin().adBreak;
   if (typeof adBreakFn !== 'function') return Promise.resolve('unavailable');
@@ -369,7 +460,7 @@ function tryGoogleAdPlacementRewarded(): Promise<WebAdBreakResult> {
     try {
       adBreakFn({
         type: 'reward',
-        name: 'alexandria_free_cash_250',
+        name: placementName,
         beforeReward: (showAdFn) => {
           window.clearTimeout(timeout);
           showAdFn();
@@ -400,18 +491,129 @@ function tryGoogleAdPlacementRewarded(): Promise<WebAdBreakResult> {
   });
 }
 
+type RawRewardedPresentation = 'rewarded' | 'incomplete' | 'not_ready';
+
+async function presentPreloadedRewardedAd(placementName: string): Promise<RawRewardedPresentation> {
+  await initializeAdMob(false);
+
+  const bridge = getNativeBridge();
+  const cap = getCapacitorAdMob();
+
+  // 1. Live Native Android AdMob Bridge (Google Mobile Ads)
+  if (bridge?.showRewarded) {
+    try {
+      if (bridge.isRewardedReady) {
+        const ready = await bridge.isRewardedReady(ADMOB_CONFIG.rewardedUnitId);
+        if (!ready) {
+          rewardedAdPreloaded = false;
+          void preloadRewardedAd(false);
+          return 'not_ready';
+        }
+      } else if (!rewardedAdPreloaded && (bridge.loadRewarded || bridge.preloadRewarded)) {
+        void preloadRewardedAd(false);
+        return 'not_ready';
+      }
+
+      rewardedAdPreloaded = false;
+      const res = await bridge.showRewarded(ADMOB_CONFIG.rewardedUnitId);
+      if (typeof res === 'object' && res !== null && res.ready === false) {
+        return 'not_ready';
+      }
+      const earned = typeof res === 'boolean' ? res : Boolean(res?.rewarded);
+      return earned ? 'rewarded' : 'incomplete';
+    } catch {
+      return 'not_ready';
+    } finally {
+      // Immediately preload a fresh Rewarded Ad after the ad finishes or closes
+      void preloadRewardedAd(false);
+    }
+  }
+
+  // 2. Live Capacitor AdMob Plugin (Google Mobile Ads Android SDK)
+  if (cap?.prepareRewardVideoAd && cap?.showRewardVideoAd) {
+    if (!rewardedAdPreloaded) {
+      void preloadRewardedAd(false);
+      return 'not_ready';
+    }
+    try {
+      rewardedAdPreloaded = false;
+      const reward = await cap.showRewardVideoAd();
+      if (reward && (reward.amount === undefined || reward.amount > 0)) {
+        return 'rewarded';
+      }
+      return 'incomplete';
+    } catch {
+      return 'not_ready';
+    } finally {
+      // Immediately preload a fresh Rewarded Ad after the ad finishes or closes
+      void preloadRewardedAd(false);
+    }
+  }
+
+  // 3. Live Google Ad Placement API (`window.adBreak`)
+  if (typeof getWin().adBreak === 'function') {
+    try {
+      const webAdResult = await tryGoogleAdPlacementRewarded(placementName);
+      if (webAdResult === 'viewed') return 'rewarded';
+      if (webAdResult === 'dismissed') return 'incomplete';
+      return 'not_ready';
+    } finally {
+      void preloadRewardedAd(false);
+    }
+  }
+
+  // 4. No Rewarded Ad loaded/ready -> strictly inform the player and retry preload
+  void preloadRewardedAd(false);
+  return 'not_ready';
+}
+
 /**
- * Triggers Live Rewarded Ad (ca-app-pub-2226579682603861/1142723402) for +250 EGP.
- * - Enforces global 10-minute cooldown (persisted in localStorage) & max 2 claims per 24 hours across ALL sections.
- * - Always invokes the live platform Rewarded Ad first (AndroidAdMob / AdMobBridge / Capacitor AdMob / Google adBreak).
- * - Never awards if the user closes the live ad early.
- * - Falls back automatically ONLY if the live ad fails to load or no live ad platform bridge is present.
+ * Shows the preloaded Rewarded Ad (`ca-app-pub-2226579682603861/2103740845`) to clear unpaid fines to 0 EGP.
+ * - Completed ad -> returns `'rewarded'` (caller resets pendingFines to 0).
+ * - Closed early -> returns `'incomplete'` (fines stay untouched).
+ * - Not ready -> returns `'not_ready'` with exact message "الاعلان مش جاهز حاول تاني".
+ * - Auto-preloads a fresh ad immediately afterward.
+ */
+export async function showRewardedAdForFinePayment(adsRemoved: boolean): Promise<FineRewardedAdOutcome> {
+  if (adsRemoved) {
+    return { status: 'disabled' };
+  }
+  const result = await presentPreloadedRewardedAd('alexandria_pay_fine');
+  if (result === 'rewarded') {
+    return { status: 'rewarded' };
+  }
+  if (result === 'incomplete') {
+    return {
+      status: 'incomplete',
+      message: 'لم تكتمل مشاهدة الإعلان — المخالفات ما زالت كما هي.',
+    };
+  }
+  return {
+    status: 'not_ready',
+    message: AD_NOT_READY_MESSAGE,
+  };
+}
+
+/**
+ * Shows the preloaded Rewarded Ad (`ca-app-pub-2226579682603861/2103740845`) for +250 EGP Free Cash.
+ * - Decrements daily counter from (2/2) -> (1/2) -> (0/2) ONLY when watched completely to the end.
+ * - Early close does NOT award 250 EGP and does NOT decrement the counter.
+ * - Not ready shows "الاعلان مش جاهز حاول تاني" and does NOT decrement the counter.
+ * - Auto-preloads a fresh ad immediately afterward.
  */
 export async function showRewardedAdForBonus(adsRemoved: boolean): Promise<RewardedAdOutcome> {
   const initialQuota = getRewardedAdQuotaStatus();
 
   if (adsRemoved) {
     return { status: 'disabled', quota: initialQuota };
+  }
+
+  if (initialQuota.reason === 'daily_limit' || initialQuota.remainingDailyUses <= 0) {
+    return {
+      status: 'daily_limit',
+      message: `تم استهلاك جميع المكافآت اليومية (0/${initialQuota.maxDailyUses})`,
+      quota: initialQuota,
+    };
   }
 
   if (initialQuota.reason === 'cooldown') {
@@ -422,73 +624,9 @@ export async function showRewardedAdForBonus(adsRemoved: boolean): Promise<Rewar
     };
   }
 
-  if (initialQuota.reason === 'daily_limit') {
-    return {
-      status: 'daily_limit',
-      message: `تم استهلاك الحد الأقصى اليومي للمكافآت (${initialQuota.maxDailyUses}/${initialQuota.maxDailyUses}) — يتجدد تلقائياً خلال ${initialQuota.formattedDailyReset} ساعة.`,
-      quota: initialQuota,
-    };
-  }
+  const result = await presentPreloadedRewardedAd('alexandria_free_cash_250');
 
-  await initializeAdMob(false);
-
-  const bridge = getNativeBridge();
-  const cap = getCapacitorAdMob();
-
-  // 1. Live Native Android AdMob Bridge
-  if (bridge?.showRewarded) {
-    try {
-      const res = await bridge.showRewarded(ADMOB_CONFIG.rewardedUnitId);
-      const earned = typeof res === 'boolean' ? res : Boolean(res?.rewarded);
-      if (earned) {
-        const nextQuota = recordRewardedAdClaim();
-        return {
-          status: 'rewarded',
-          amount: ADMOB_CONFIG.rewardAmount,
-          isFallback: false,
-          quota: nextQuota,
-        };
-      }
-      return {
-        status: 'incomplete',
-        message: `لم تكتمل مشاهدة الإعلان — شاهد الإعلان كاملاً للحصول على +${ADMOB_CONFIG.rewardAmount} ج.م.`,
-        quota: getRewardedAdQuotaStatus(),
-      };
-    } catch {
-      // Fall through to automatic fallback ONLY when live ad fails to load
-    }
-  }
-
-  // 2. Live Capacitor AdMob Plugin
-  if (cap?.prepareRewardVideoAd && cap?.showRewardVideoAd) {
-    try {
-      await cap.prepareRewardVideoAd({
-        adId: ADMOB_CONFIG.rewardedUnitId,
-        isTesting: false,
-      });
-      const reward = await cap.showRewardVideoAd();
-      if (reward && (reward.amount === undefined || reward.amount > 0)) {
-        const nextQuota = recordRewardedAdClaim();
-        return {
-          status: 'rewarded',
-          amount: ADMOB_CONFIG.rewardAmount,
-          isFallback: false,
-          quota: nextQuota,
-        };
-      }
-      return {
-        status: 'incomplete',
-        message: `لم تكتمل مشاهدة الإعلان — شاهد الإعلان كاملاً للحصول على +${ADMOB_CONFIG.rewardAmount} ج.م.`,
-        quota: getRewardedAdQuotaStatus(),
-      };
-    } catch {
-      // Fall through to automatic fallback ONLY when live ad fails to load
-    }
-  }
-
-  // 3. Live Web Ad Placement API (if loaded on platform)
-  const webAdResult = await tryGoogleAdPlacementRewarded();
-  if (webAdResult === 'viewed') {
+  if (result === 'rewarded') {
     const nextQuota = recordRewardedAdClaim();
     return {
       status: 'rewarded',
@@ -497,7 +635,8 @@ export async function showRewardedAdForBonus(adsRemoved: boolean): Promise<Rewar
       quota: nextQuota,
     };
   }
-  if (webAdResult === 'dismissed') {
+
+  if (result === 'incomplete') {
     return {
       status: 'incomplete',
       message: `لم تكتمل مشاهدة الإعلان — شاهد الإعلان كاملاً للحصول على +${ADMOB_CONFIG.rewardAmount} ج.م.`,
@@ -505,12 +644,9 @@ export async function showRewardedAdForBonus(adsRemoved: boolean): Promise<Rewar
     };
   }
 
-  // 4. Automatic fallback ONLY when live ad is unavailable or failed to load
-  const fallbackQuota = recordRewardedAdClaim();
   return {
-    status: 'rewarded',
-    amount: ADMOB_CONFIG.rewardAmount,
-    isFallback: true,
-    quota: fallbackQuota,
+    status: 'not_ready',
+    message: AD_NOT_READY_MESSAGE,
+    quota: getRewardedAdQuotaStatus(),
   };
 }
