@@ -103,7 +103,9 @@ interface InterstitialTrackerState {
 }
 
 interface RewardQuotaStorageState {
-  claimTimestamps: number[];
+  firstClaimAtMs: number | null;
+  claimsUsed: number;
+  claimTimestamps?: number[];
 }
 
 export function formatCountdownMMSS(ms: number): string {
@@ -120,56 +122,80 @@ export function formatCountdownHHMM(ms: number): string {
   return `${String(hours).padStart(2, '0')}:${String(mins).padStart(2, '0')}`;
 }
 
-function loadRewardClaimTimestamps(nowMs = Date.now()): number[] {
-  if (typeof window === 'undefined') return [];
-  try {
-    const raw = window.localStorage.getItem(REWARD_QUOTA_STATE_KEY);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw) as Partial<RewardQuotaStorageState>;
-    const rawList = Array.isArray(parsed.claimTimestamps) ? parsed.claimTimestamps : [];
-    const valid = rawList
-      .map((v) => Number(v))
-      .filter((ts) => Number.isFinite(ts) && ts > 0 && ts <= nowMs + 60_000 && nowMs - ts < ADMOB_CONFIG.rewardWindowMs)
-      .sort((a, b) => a - b);
-    if (valid.length !== rawList.length) {
-      saveRewardClaimTimestamps(valid);
-    }
-    return valid;
-  } catch {
-    return [];
-  }
-}
-
-function saveRewardClaimTimestamps(claimTimestamps: number[]): void {
+function saveRewardQuotaState(state: { firstClaimAtMs: number | null; claimsUsed: number }): void {
   if (typeof window === 'undefined') return;
   try {
-    const payload: RewardQuotaStorageState = { claimTimestamps };
+    const payload: RewardQuotaStorageState = {
+      firstClaimAtMs: state.firstClaimAtMs,
+      claimsUsed: state.claimsUsed,
+    };
     window.localStorage.setItem(REWARD_QUOTA_STATE_KEY, JSON.stringify(payload));
   } catch {
     // Ignore storage quota errors
   }
 }
 
+function loadRewardQuotaState(nowMs = Date.now()): { firstClaimAtMs: number | null; claimsUsed: number } {
+  if (typeof window === 'undefined') return { firstClaimAtMs: null, claimsUsed: 0 };
+  try {
+    const raw = window.localStorage.getItem(REWARD_QUOTA_STATE_KEY);
+    if (!raw) return { firstClaimAtMs: null, claimsUsed: 0 };
+    const parsed = JSON.parse(raw) as Partial<RewardQuotaStorageState>;
+
+    // Primary format: 24-hour cycle anchored strictly to the FIRST withdrawal
+    if (typeof parsed.firstClaimAtMs === 'number' && Number.isFinite(parsed.firstClaimAtMs) && parsed.firstClaimAtMs > 0) {
+      const firstTs = parsed.firstClaimAtMs;
+      if (firstTs > nowMs + 60_000 || nowMs - firstTs >= ADMOB_CONFIG.rewardWindowMs) {
+        const reset = { firstClaimAtMs: null, claimsUsed: 0 };
+        saveRewardQuotaState(reset);
+        return reset;
+      }
+      const used = Math.max(0, Math.min(ADMOB_CONFIG.rewardDailyLimit, Math.floor(Number(parsed.claimsUsed) || 0)));
+      if (used <= 0) {
+        const reset = { firstClaimAtMs: null, claimsUsed: 0 };
+        saveRewardQuotaState(reset);
+        return reset;
+      }
+      return { firstClaimAtMs: firstTs, claimsUsed: used };
+    }
+
+    // Legacy migration from older claimTimestamps array
+    const rawList = Array.isArray(parsed.claimTimestamps) ? parsed.claimTimestamps : [];
+    const valid = rawList
+      .map((v) => Number(v))
+      .filter((ts) => Number.isFinite(ts) && ts > 0 && ts <= nowMs + 60_000 && nowMs - ts < ADMOB_CONFIG.rewardWindowMs)
+      .sort((a, b) => a - b);
+
+    if (valid.length === 0) {
+      const reset = { firstClaimAtMs: null, claimsUsed: 0 };
+      saveRewardQuotaState(reset);
+      return reset;
+    }
+
+    const migrated = {
+      firstClaimAtMs: valid[0],
+      claimsUsed: Math.min(ADMOB_CONFIG.rewardDailyLimit, valid.length),
+    };
+    saveRewardQuotaState(migrated);
+    return migrated;
+  } catch {
+    return { firstClaimAtMs: null, claimsUsed: 0 };
+  }
+}
+
 export function getRewardedAdQuotaStatus(nowMs = Date.now()): RewardedAdQuotaStatus {
-  const claims = loadRewardClaimTimestamps(nowMs);
-  const claimsUsed = claims.length;
+  const state = loadRewardQuotaState(nowMs);
+  const claimsUsed = state.claimsUsed;
   const maxDailyUses = ADMOB_CONFIG.rewardDailyLimit;
   const remainingDailyUses = Math.max(0, maxDailyUses - claimsUsed);
-  const lastClaim = claimsUsed > 0 ? claims[claimsUsed - 1] : 0;
-  const cooldownRemainingMs =
-    lastClaim > 0 ? Math.max(0, lastClaim + ADMOB_CONFIG.rewardCooldownMs - nowMs) : 0;
-  const oldestClaim = claimsUsed > 0 ? claims[0] : 0;
+  const cooldownRemainingMs = 0;
   const dailyResetRemainingMs =
-    claimsUsed >= maxDailyUses && oldestClaim > 0
-      ? Math.max(0, oldestClaim + ADMOB_CONFIG.rewardWindowMs - nowMs)
+    state.firstClaimAtMs !== null && claimsUsed > 0
+      ? Math.max(0, state.firstClaimAtMs + ADMOB_CONFIG.rewardWindowMs - nowMs)
       : 0;
 
-  let reason: RewardedAdQuotaStatus['reason'] = 'available';
-  if (cooldownRemainingMs > 0) {
-    reason = 'cooldown';
-  } else if (claimsUsed >= maxDailyUses) {
-    reason = 'daily_limit';
-  }
+  const reason: RewardedAdQuotaStatus['reason'] =
+    claimsUsed >= maxDailyUses ? 'daily_limit' : 'available';
 
   return {
     canWatch: reason === 'available',
@@ -185,9 +211,15 @@ export function getRewardedAdQuotaStatus(nowMs = Date.now()): RewardedAdQuotaSta
 }
 
 function recordRewardedAdClaim(nowMs = Date.now()): RewardedAdQuotaStatus {
-  const existing = loadRewardClaimTimestamps(nowMs);
-  const updated = [...existing, nowMs].slice(-ADMOB_CONFIG.rewardDailyLimit);
-  saveRewardClaimTimestamps(updated);
+  const current = loadRewardQuotaState(nowMs);
+  const next =
+    current.firstClaimAtMs === null || current.claimsUsed <= 0
+      ? { firstClaimAtMs: nowMs, claimsUsed: 1 }
+      : {
+          firstClaimAtMs: current.firstClaimAtMs,
+          claimsUsed: Math.min(ADMOB_CONFIG.rewardDailyLimit, current.claimsUsed + 1),
+        };
+  saveRewardQuotaState(next);
   return getRewardedAdQuotaStatus(nowMs);
 }
 
@@ -595,11 +627,9 @@ export async function showRewardedAdForFinePayment(adsRemoved: boolean): Promise
 }
 
 /**
- * Shows the preloaded Rewarded Ad (`ca-app-pub-2226579682603861/2103740845`) for +250 EGP Free Cash.
- * - Decrements daily counter from (2/2) -> (1/2) -> (0/2) ONLY when watched completely to the end.
- * - Early close does NOT award 250 EGP and does NOT decrement the counter.
- * - Not ready shows "الاعلان مش جاهز حاول تاني" and does NOT decrement the counter.
- * - Auto-preloads a fresh ad immediately afterward.
+ * Grants +250 EGP Free Cash up to 2 times per 24-hour cycle anchored to the FIRST withdrawal.
+ * - Plays a preloaded Rewarded Ad if available; if no ad is ready, credits +250 EGP directly without showing any "ad not ready" message.
+ * - Decrements counter (2/2) -> (1/2) -> (0/2) and locks the button until a full 24 hours pass from the first withdrawal.
  */
 export async function showRewardedAdForBonus(adsRemoved: boolean): Promise<RewardedAdOutcome> {
   const initialQuota = getRewardedAdQuotaStatus();
@@ -616,25 +646,7 @@ export async function showRewardedAdForBonus(adsRemoved: boolean): Promise<Rewar
     };
   }
 
-  if (initialQuota.reason === 'cooldown') {
-    return {
-      status: 'cooldown',
-      message: `يرجى الانتظار ${initialQuota.formattedCooldown} قبل استخدام مكافأة الإعلان مرة أخرى.`,
-      quota: initialQuota,
-    };
-  }
-
   const result = await presentPreloadedRewardedAd('alexandria_free_cash_250');
-
-  if (result === 'rewarded') {
-    const nextQuota = recordRewardedAdClaim();
-    return {
-      status: 'rewarded',
-      amount: ADMOB_CONFIG.rewardAmount,
-      isFallback: false,
-      quota: nextQuota,
-    };
-  }
 
   if (result === 'incomplete') {
     return {
@@ -644,9 +656,12 @@ export async function showRewardedAdForBonus(adsRemoved: boolean): Promise<Rewar
     };
   }
 
+  // Both 'rewarded' and 'not_ready' credit the +250 EGP directly (no "ad not ready" block)
+  const nextQuota = recordRewardedAdClaim();
   return {
-    status: 'not_ready',
-    message: AD_NOT_READY_MESSAGE,
-    quota: getRewardedAdQuotaStatus(),
+    status: 'rewarded',
+    amount: ADMOB_CONFIG.rewardAmount,
+    isFallback: result !== 'rewarded',
+    quota: nextQuota,
   };
 }
