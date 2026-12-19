@@ -1216,6 +1216,37 @@ export default function App() {
     }
   }, [adsRemoved, rewardAdBusy, showBillingMessage, updateProgress]);
 
+  const handlePayPendingFinesFromWallet = useCallback(() => {
+    const unpaidFines = Math.max(0, progress.pendingFines ?? 0);
+    if (unpaidFines <= 0) return;
+
+    if (progress.wallet <= 0) {
+      showBillingMessage('لا يوجد رصيد في محفظتك لسداد المخالفة.');
+      return;
+    }
+
+    const paidAmount = Math.min(progress.wallet, unpaidFines);
+    const remainingFine = unpaidFines - paidAmount;
+
+    updateProgress((prev) => {
+      const currentDebt = Math.max(0, prev.pendingFines ?? 0);
+      if (currentDebt <= 0 || prev.wallet <= 0) return prev;
+      const deducted = Math.min(prev.wallet, currentDebt);
+      return {
+        ...prev,
+        wallet: prev.wallet - deducted,
+        pendingFines: currentDebt - deducted,
+      };
+    });
+
+    soundFX.playDropoff();
+    showBillingMessage(
+      remainingFine === 0
+        ? `✅ تم خصم ${formatEgp(paidAmount)} ج.م من رصيدك وإزالة المخالفة!`
+        : `تم خصم ${formatEgp(paidAmount)} ج.م من رصيدك لسداد جزء من المخالفة (المتبقي: ${formatEgp(remainingFine)} ج.م)`,
+    );
+  }, [progress.pendingFines, progress.wallet, showBillingMessage, updateProgress]);
+
   const handleGameOver = useCallback(
     (summary: RunSummary) => {
       let isNewRecord = false;
@@ -1535,10 +1566,14 @@ export default function App() {
               )}
 
               {(progress.pendingFines ?? 0) > 0 && (
-                <div className="px-3 py-1.5 sm:py-2 rounded-xl bg-rose-950/90 border-[1.5px] border-rose-400 text-rose-200 font-extrabold text-xs flex items-center gap-1.5 font-mono tabular-nums shadow-md">
+                <button
+                  type="button"
+                  onClick={handlePayPendingFinesFromWallet}
+                  className="px-3 py-1.5 sm:py-2 rounded-xl bg-rose-950/90 hover:bg-rose-900 border-[1.5px] border-rose-400 text-rose-200 font-extrabold text-xs flex items-center gap-1.5 font-mono tabular-nums shadow-md transition-all hover:scale-105 cursor-pointer"
+                >
                   <span aria-hidden="true">🚓</span>
                   <span>مخالفات: -{formatEgp(progress.pendingFines ?? 0)} ج.م</span>
-                </div>
+                </button>
               )}
 
               {!adsRemoved && (
